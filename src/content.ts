@@ -8,7 +8,7 @@ import { randomHex } from "./crypto";
 import { decodeCursor, encodeCursor, isoIn, nowIso } from "./db";
 import type { Subject } from "./text";
 
-export type ContentType = "comment" | "article" | "fit" | "layout";
+export type ContentType = "comment" | "article" | "fit" | "layout" | "link";
 export type RemovedBy = "author" | "admin" | "ban";
 
 export interface ContentRow {
@@ -20,6 +20,10 @@ export interface ContentRow {
   body: string;
   tags: string;
   subjects: string;
+  folder_id: string | null;
+  url: string | null;
+  edited_by: number | null;
+  edited_name: string | null;
   version: number;
   created_at: string;
   updated_at: string;
@@ -28,9 +32,11 @@ export interface ContentRow {
   removed_reason: string | null;
 }
 
-const COLUMNS = `t.id, t.type, t.character_id, c.name, t.title, t.body, t.tags, t.subjects, t.version, t.created_at, t.updated_at,
+const COLUMNS = `t.id, t.type, t.character_id, c.name, t.title, t.body, t.tags, t.subjects, t.folder_id, t.url,
+  t.edited_by, e.name AS edited_name, t.version, t.created_at, t.updated_at,
   t.removed_at, t.removed_by, t.removed_reason`;
-const FROM = `FROM content t JOIN characters c ON c.character_id = t.character_id`;
+const WHO = `JOIN characters c ON c.character_id = t.character_id LEFT JOIN characters e ON e.character_id = t.edited_by`;
+const FROM = `FROM content t ${WHO}`;
 
 /** A comment as the app is given it. */
 export const shownComment = (r: ContentRow, reader: number) => ({
@@ -44,22 +50,30 @@ export const shownComment = (r: ContentRow, reader: number) => ({
   mine: r.character_id === reader,
 });
 
-/** A document in a list: everything but its text, of which an article shows its start. */
-export const shownListed = (r: ContentRow, reader: number) => ({
+/** Whether a reader may change a piece. */
+export type MayEdit = (r: ContentRow) => boolean;
+
+/** A document in a list: everything but its text, of which an article or a link shows its start. */
+export const shownListed = (r: ContentRow, reader: number, mayEdit: MayEdit) => ({
   id: r.id,
   type: r.type,
   title: r.title,
-  excerpt: r.type === "article" ? r.body.slice(0, 300) : "",
+  excerpt: r.type === "article" || r.type === "link" ? r.body.slice(0, 300) : "",
+  url: r.url,
+  folderId: r.folder_id,
   tags: JSON.parse(r.tags) as string[],
   subjects: JSON.parse(r.subjects) as Subject[],
   author: { id: r.character_id, name: r.name },
   createdAt: r.created_at,
   updatedAt: r.updated_at,
+  // Only when it was somebody else who last changed it.
+  editedBy: r.edited_by !== null && r.edited_by !== r.character_id ? { id: r.edited_by, name: r.edited_name ?? "" } : null,
   version: r.version,
   mine: r.character_id === reader,
+  mayEdit: mayEdit(r),
 });
 
-export const shownDocument = (r: ContentRow, reader: number) => ({ ...shownListed(r, reader), body: r.body });
+export const shownDocument = (r: ContentRow, reader: number, mayEdit: MayEdit) => ({ ...shownListed(r, reader, mayEdit), body: r.body });
 
 export interface NewContent {
   type: ContentType;
@@ -67,15 +81,17 @@ export interface NewContent {
   body: string;
   tags: string[];
   subjects: Subject[];
+  url?: string | null;
+  folderId?: string | null;
 }
 
 export async function addContent(db: D1Database, characterId: number, item: NewContent): Promise<string> {
   const id = randomHex(16);
   const now = nowIso();
   await db.batch([
-    db.prepare(`INSERT INTO content (id, type, character_id, title, body, tags, subjects, created_at, updated_at)
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)`)
-      .bind(id, item.type, characterId, item.title, item.body, JSON.stringify(item.tags), JSON.stringify(item.subjects), now),
+    db.prepare(`INSERT INTO content (id, type, character_id, title, body, tags, subjects, created_at, updated_at, url, folder_id)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?10)`)
+      .bind(id, item.type, characterId, item.title, item.body, JSON.stringify(item.tags), JSON.stringify(item.subjects), now, item.url ?? null, item.folderId ?? null),
     ...linksOf(db, id, item.type, item.subjects),
   ]);
   return id;
@@ -100,16 +116,18 @@ export async function liveContent(db: D1Database, id: string): Promise<ContentRo
  * cannot both win, and the one that loses is told rather than silently overwriting the other.
  */
 export async function editContent(
-  db: D1Database, was: ContentRow, next: { title: string; body: string; tags: string[]; subjects: Subject[] },
+  db: D1Database, was: ContentRow, next: Omit<NewContent, "type">, by = was.character_id,
 ): Promise<boolean> {
   const now = nowIso();
   const [, updated] = await db.batch([
-    db.prepare(`INSERT OR IGNORE INTO content_versions (content_id, version, title, body, replaced_at)
-                SELECT id, version, title, body, ?3 FROM content WHERE id = ?1 AND version = ?2 AND removed_at IS NULL`)
+    db.prepare(`INSERT OR IGNORE INTO content_versions (content_id, version, title, body, replaced_at, url, edited_by)
+                SELECT id, version, title, body, ?3, url, edited_by FROM content WHERE id = ?1 AND version = ?2 AND removed_at IS NULL`)
       .bind(was.id, was.version, now),
-    db.prepare(`UPDATE content SET title = ?3, body = ?4, tags = ?5, subjects = ?6, version = version + 1, updated_at = ?7
+    db.prepare(`UPDATE content SET title = ?3, body = ?4, tags = ?5, subjects = ?6, version = version + 1, updated_at = ?7,
+                  url = ?8, folder_id = ?9, edited_by = ?10
                 WHERE id = ?1 AND version = ?2 AND removed_at IS NULL`)
-      .bind(was.id, was.version, next.title, next.body, JSON.stringify(next.tags), JSON.stringify(next.subjects), now),
+      .bind(was.id, was.version, next.title, next.body, JSON.stringify(next.tags), JSON.stringify(next.subjects), now,
+        next.url === undefined ? was.url : next.url, next.folderId === undefined ? was.folder_id : next.folderId, by),
   ]);
   if (updated.meta.changes === 0) return false;
 
@@ -120,6 +138,11 @@ export async function editContent(
     ]);
   }
   return true;
+}
+
+/** Puts a piece in another folder, or in none. Not an edit of what it says, so its version stays. */
+export async function moveContent(db: D1Database, id: string, folderId: string | null): Promise<void> {
+  await db.prepare(`UPDATE content SET folder_id = ?2 WHERE id = ?1`).bind(id, folderId).run();
 }
 
 export async function removeContent(db: D1Database, id: string, by: RemovedBy, reason = ""): Promise<boolean> {
@@ -194,7 +217,7 @@ function pageOf(rows: ContentRow[], limit: number): Page {
 export async function commentsOn(db: D1Database, subject: Subject, limit: number, cursor?: string): Promise<Page> {
   const [at, id] = decodeCursor(cursor);
   const rows = await db.prepare(
-    `SELECT ${COLUMNS} FROM content_subjects s JOIN content t ON t.id = s.content_id JOIN characters c ON c.character_id = t.character_id
+    `SELECT ${COLUMNS} FROM content_subjects s JOIN content t ON t.id = s.content_id ${WHO}
      WHERE s.kind = ?1 AND s.subject_id = ?2 AND s.type = 'comment' AND s.live = 1 AND t.removed_at IS NULL
        AND (?3 IS NULL OR (t.created_at, t.id) < (?3, ?4))
      ORDER BY t.created_at DESC, t.id DESC LIMIT ?5`,
@@ -208,6 +231,9 @@ export interface ContentFilter {
   authorId?: number | null;
   tag?: string | null;
   text?: string | null;
+  folderId?: string | null;
+  /** Only what is in a folder, whichever. */
+  browsable?: boolean;
   /** What to list by whether it is up: readers only ever see live. */
   state?: "live" | "removed" | "all";
 }
@@ -223,6 +249,8 @@ export async function listContent(db: D1Database, filter: ContentFilter, limit: 
   if (filter.authorId) where.push(`t.character_id = ${bind(filter.authorId)}`);
   if (filter.subject)
     where.push(`t.id IN (SELECT content_id FROM content_subjects WHERE kind = ${bind(filter.subject.kind)} AND subject_id = ${bind(filter.subject.id)})`);
+  if (filter.folderId) where.push(`t.folder_id = ${bind(filter.folderId)}`);
+  if (filter.browsable) where.push("t.folder_id IS NOT NULL");
   if (filter.tag) where.push(`EXISTS (SELECT 1 FROM json_each(t.tags) WHERE value = ${bind(filter.tag.toLowerCase())})`);
   if (filter.text) {
     // ⚠️ Not LIKE: D1 fails on a pattern over 50 bytes, which is a dozen characters of some languages.

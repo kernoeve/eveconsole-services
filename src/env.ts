@@ -1,3 +1,8 @@
+import type { Standing } from "./access";
+
+/** Goes up when an app made for the old calls could not use the new ones. Adding to them does not count. */
+export const PROTOCOL = 1;
+
 export interface Bindings {
   DB: D1Database;
   IMAGES: R2Bucket;
@@ -6,7 +11,13 @@ export interface Bindings {
   IMAGE_HOST: string;
   /** The EVE application sign-in tokens must be issued to. Public, like the app's own. */
   EVE_CLIENT_ID: string;
-  /** The admin calls. Unset, they answer 404. */
+  /** What the app lists this server as. */
+  SERVER_NAME?: string;
+  /** "everyone" lets any EVE character sign in. ⚠️ Anything else, or nothing, means members only. */
+  SIGN_IN?: string;
+  /** Character ids that are always admins, with commas between. */
+  ADMIN_CHARACTERS?: string;
+  /** What the admin tool calls with. Unset, only an admin character can make the admin calls. */
   ADMIN_TOKEN?: string;
   MAX_IMAGE_BYTES: string;
   MAX_STORED_BYTES: string;
@@ -32,7 +43,8 @@ export interface Caller {
 
 export interface AppEnv {
   Bindings: Bindings;
-  Variables: { caller: Caller };
+  /** No caller on a call made with the admin token. */
+  Variables: { caller: Caller; standing?: Standing };
 }
 
 export interface Limits {

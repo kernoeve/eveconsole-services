@@ -2,17 +2,19 @@
 // what is public here is public to everyone signed in, not to the web.
 
 import { Hono, type Context } from "hono";
+import { standingOf } from "./access";
 import { requireKey } from "./auth";
 import {
-  addContent, commentsOn, countsFor, editContent, listContent, liveContent, removeAllOf, removeContent,
-  shownComment, shownDocument, shownListed, subjectCounts, type ContentRow, type ContentType,
+  addContent, commentsOn, countsFor, editContent, listContent, liveContent, moveContent, removeAllOf, removeContent,
+  shownComment, shownDocument, shownListed, subjectCounts, type ContentRow, type ContentType, type MayEdit,
 } from "./content";
 import { countToday } from "./db";
 import { limits, type AppEnv } from "./env";
+import { Tree } from "./folders";
 import { fail, pageSize, readJson, secondsToNextUtcDay } from "./http";
 import { addReport, REPORT_REASONS, type ReportReason } from "./reports";
 import {
-  clean, commentBody, DOCUMENT_TYPES, documentBody, documentTitle, parseSubject, refused, SUBJECT_KINDS,
+  BROWSABLE, clean, commentBody, DOCUMENT_TYPES, documentBody, documentTitle, pageAddress, parseSubject, refused, SUBJECT_KINDS,
   subjectOf, subjectsOf, tagsOf, type DocumentType, type Subject,
 } from "./text";
 
@@ -37,6 +39,34 @@ async function own(c: Context<AppEnv>, ...types: ContentType[]): Promise<Content
   const row = await liveContent(c.env.DB, id);
   return row && types.includes(row.type) && row.character_id === c.get("caller").characterId ? row : null;
 }
+
+const isDocument = (type: string): type is DocumentType => (DOCUMENT_TYPES as readonly string[]).includes(type);
+
+/** Which of these the caller may change: their own, and others' in a folder that is written together.
+ *  The folders are read only when one of the pieces needs them. */
+async function editor(c: Context<AppEnv>, rows: ContentRow[]): Promise<MayEdit> {
+  const me = c.get("caller").characterId;
+  if (!rows.some((r) => r.folder_id !== null && r.character_id !== me)) return (r) => r.character_id === me;
+  const [tree, who] = await Promise.all([Tree.read(c.env.DB), standingOf(c)]);
+  return (r) => r.character_id === me || tree.mayEdit(r.folder_id, who);
+}
+
+const shownOne = async (c: Context<AppEnv>, row: ContentRow) => shownDocument(row, c.get("caller").characterId, await editor(c, [row]));
+
+interface Refusal { status: 400 | 403; error: string; message: string }
+
+/** The folder a document was sent for, or why it may not go there. What is already there may stay,
+ *  whatever has been decided about the folder since. */
+async function folderFor(c: Context<AppEnv>, type: string, sent: unknown, now: string | null): Promise<string | null | Refusal> {
+  if (sent === undefined || sent === now) return now;
+  if (sent === null) return null;
+  if (!BROWSABLE.includes(type)) return { status: 400, error: "bad_folder", message: "Only articles and links go in folders." };
+  const tree = await Tree.read(c.env.DB);
+  if (typeof sent !== "string" || !tree.get(sent)) return { status: 400, error: "bad_folder", message: "That folder is not there." };
+  return tree.mayAdd(sent, await standingOf(c)) ? sent : { status: 403, error: "folder_closed", message: "You may not add to that folder." };
+}
+
+const kept = (v: string | null | Refusal): v is Refusal => typeof v === "object" && v !== null;
 
 // ── What has anything ────────────────────────────────────────────────────────
 
@@ -105,7 +135,7 @@ community.delete("/comments/:id", async (c) => {
 community.get("/documents", async (c) => {
   const caller = c.get("caller");
   const type = c.req.query("type");
-  if (type !== undefined && !(DOCUMENT_TYPES as readonly string[]).includes(type)) return fail(c, 400, "bad_request", "That is not a type of document.");
+  if (type !== undefined && !isDocument(type)) return fail(c, 400, "bad_request", "That is not a type of document.");
   const asked = c.req.query("subject");
   const subject = asked === undefined ? null : parseSubject(asked);
   if (asked !== undefined && !subject) return fail(c, 400, "bad_subject", "Send subject as kind:id, such as type:587.");
@@ -113,17 +143,21 @@ community.get("/documents", async (c) => {
   const authorId = author === undefined ? null : author === "me" ? caller.characterId : Number(author);
   if (authorId !== null && (!Number.isInteger(authorId) || authorId <= 0)) return fail(c, 400, "bad_request", "That is not a character id.");
 
+  const folderId = c.req.query("folder");
+  if (folderId !== undefined && !ID.test(folderId)) return fail(c, 400, "bad_folder", "That is not a folder's id.");
+
   const page = await listContent(c.env.DB, {
-    types: type ? [type as DocumentType] : [...DOCUMENT_TYPES],
+    types: type ? [type] : [...DOCUMENT_TYPES], folderId, browsable: c.req.query("browsable") === "true",
     subject, authorId, tag: c.req.query("tag"), text: c.req.query("q")?.slice(0, 100),
   }, pageSize(c.req.query("limit"), 50, 100), c.req.query("cursor"));
-  return c.json({ documents: page.rows.map((r) => shownListed(r, caller.characterId)), nextCursor: page.nextCursor });
+  const mayEdit = await editor(c, page.rows);
+  return c.json({ documents: page.rows.map((r) => shownListed(r, caller.characterId, mayEdit)), nextCursor: page.nextCursor });
 });
 
 community.get("/documents/:id", async (c) => {
   const id = c.req.param("id");
   const row = ID.test(id) ? await liveContent(c.env.DB, id) : null;
-  return row && row.type !== "comment" ? c.json(shownDocument(row, c.get("caller").characterId)) : notFound(c);
+  return row && row.type !== "comment" ? c.json(await shownOne(c, row)) : notFound(c);
 });
 
 /** What a document's title, text, tags and subjects come to, or why not. */
@@ -136,38 +170,63 @@ function documentParts(c: Context<AppEnv>, type: DocumentType, sent: Record<stri
   if (!tags) return { error: "bad_tags", message: "At most 8 tags, of up to 30 characters." };
   const subjects = subjectsOf(sent.subjects, MAX_SUBJECTS);
   if (!subjects) return { error: "bad_subject", message: `At most ${MAX_SUBJECTS} subjects, each with its kind and id.` };
-  return { title, body, tags, subjects };
+  const url = type === "link" ? pageAddress(sent.url) : null;
+  if (refused(url)) return url;
+  return { title, body, tags, subjects, url };
 }
 
 community.post("/documents", async (c) => {
   const cap = limits(c.env), caller = c.get("caller");
   const sent = await readJson(c, MAX_BODY);
-  if (!sent || typeof sent.type !== "string" || !(DOCUMENT_TYPES as readonly string[]).includes(sent.type))
-    return fail(c, 400, "bad_request", "Send type as article, fit or layout.");
-  const type = sent.type as DocumentType;
+  if (!sent || typeof sent.type !== "string" || !isDocument(sent.type))
+    return fail(c, 400, "bad_request", `Send type as one of ${DOCUMENT_TYPES.join(", ")}.`);
+  const type = sent.type;
   const parts = documentParts(c, type, sent);
   if (refused(parts)) return fail(c, 400, parts.error, parts.message);
+  const folderId = await folderFor(c, type, sent.folderId, null);
+  if (kept(folderId)) return fail(c, folderId.status, folderId.error, folderId.message);
 
   if (!await countToday(c.env.DB, caller.characterId, "document", cap.maxDocumentsPerDay))
     return overLimit(c, `At most ${cap.maxDocumentsPerDay} shared documents a day.`);
-  const id = await addContent(c.env.DB, caller.characterId, { type, ...parts });
-  return c.json(shownDocument((await liveContent(c.env.DB, id))!, caller.characterId), 201);
+  const id = await addContent(c.env.DB, caller.characterId, { type, ...parts, folderId });
+  return c.json(await shownOne(c, (await liveContent(c.env.DB, id))!), 201);
 });
 
 community.put("/documents/:id", async (c) => {
   const cap = limits(c.env), caller = c.get("caller");
-  const row = await own(c, ...DOCUMENT_TYPES);
-  if (!row) return notFound(c);
+  const id = c.req.param("id");
+  const row = ID.test(id) ? await liveContent(c.env.DB, id) : null;
+  if (!row || row.type === "comment" || !(await editor(c, [row]))(row)) return notFound(c);
   const sent = await readJson(c, MAX_BODY);
   if (!sent) return fail(c, 400, "bad_request", "Send the document.");
   const parts = documentParts(c, row.type as DocumentType, sent);
   if (refused(parts)) return fail(c, 400, parts.error, parts.message);
   if (sent.version !== row.version) return fail(c, 409, "changed", "This was changed somewhere else. Load it again.");
+  const folderId = await folderFor(c, row.type, sent.folderId, row.folder_id);
+  if (kept(folderId)) return fail(c, folderId.status, folderId.error, folderId.message);
+  // Where it is belongs to whoever wrote it, and to the admins: others here are asked to help with
+  // the words.
+  if (folderId !== row.folder_id && row.character_id !== caller.characterId && !(await standingOf(c)).admin)
+    return fail(c, 403, "folder_closed", "Only its author or an admin can move it.");
 
   if (!await countToday(c.env.DB, caller.characterId, "edit", cap.maxEditsPerDay))
     return overLimit(c, `At most ${cap.maxEditsPerDay} edits a day.`);
-  if (!await editContent(c.env.DB, row, parts)) return fail(c, 409, "changed", "This was changed somewhere else. Load it again.");
-  return c.json(shownDocument((await liveContent(c.env.DB, row.id))!, caller.characterId));
+  if (!await editContent(c.env.DB, row, { ...parts, folderId }, caller.characterId)) return fail(c, 409, "changed", "This was changed somewhere else. Load it again.");
+  return c.json(await shownOne(c, (await liveContent(c.env.DB, row.id))!));
+});
+
+/** Moves it to another folder, or out of them with null, and changes nothing else about it. */
+community.put("/documents/:id/folder", async (c) => {
+  const id = c.req.param("id");
+  const row = ID.test(id) ? await liveContent(c.env.DB, id) : null;
+  if (!row || row.type === "comment") return notFound(c);
+  if (row.character_id !== c.get("caller").characterId && !(await standingOf(c)).admin) return notFound(c);
+  const sent = await readJson(c, 1000);
+  if (sent?.folderId === undefined) return fail(c, 400, "bad_request", "Send folderId, or null for none.");
+  const folderId = await folderFor(c, row.type, sent.folderId, row.folder_id);
+  if (kept(folderId)) return fail(c, folderId.status, folderId.error, folderId.message);
+  await moveContent(c.env.DB, id, folderId);
+  return c.json(await shownOne(c, (await liveContent(c.env.DB, id))!));
 });
 
 community.delete("/documents/:id", async (c) => {

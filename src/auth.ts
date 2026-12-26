@@ -5,14 +5,15 @@
 // watching, so the token is checked, thrown away, and exchanged for a key. The key belongs to the
 // app's database, not to one machine.
 
-import type { MiddlewareHandler } from "hono";
+import type { Context, MiddlewareHandler } from "hono";
+import { openToAll, standingOf } from "./access";
 import type { AppEnv } from "./env";
-import { base64urlDecode, randomHex, sha256Hex } from "./crypto";
+import { base64urlDecode, randomHex, sha256Hex, timingSafeEqual } from "./crypto";
 import { dayOf, nowIso } from "./db";
 
 const SSO_JWKS = "https://login.eveonline.com/oauth/jwks";
 const SSO_ISSUERS = ["login.eveonline.com", "https://login.eveonline.com"];
-const USER_AGENT = "eveconsole-services (+https://github.com/kernoeve/eveconsole-web)";
+const USER_AGENT = "eveconsole-services (+https://github.com/kernoeve/eveconsole-services)";
 
 /** Signing in again adds a key; beyond this many the oldest stops working. */
 const MAX_KEYS_PER_CHARACTER = 10;
@@ -124,8 +125,9 @@ export async function signIn(db: D1Database, who: VerifiedCharacter): Promise<Si
   return { key };
 }
 
-/** Every call but sign-in: a key, and a character who is not banned. */
-export const requireKey: MiddlewareHandler<AppEnv> = async (c, next) => {
+/** Finds who is calling by their key, or answers why not. */
+async function identify(c: Context<AppEnv>): Promise<Response | null> {
+  if (c.get("caller")) return null;
   const header = c.req.header("Authorization") ?? "";
   const key = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
   if (!key) return c.json({ error: "not_signed_in", message: "Sign in first." }, 401);
@@ -145,5 +147,36 @@ export const requireKey: MiddlewareHandler<AppEnv> = async (c, next) => {
   }
 
   c.set("caller", { characterId: row.character_id, characterName: row.name, keyHash });
-  await next();
+  // ⚠️ Asked on every call, not only at sign-in: a key never ends by itself, and who is a member
+  // changes. The key is kept, so somebody who comes back does not have to sign in again.
+  if (!openToAll(c.env) && !(await standingOf(c)).member)
+    return c.json({ error: "not_member", message: "This character is not on this server's list." }, 403);
+  return null;
+}
+
+/** The admin tool's token. It stands for no character. */
+function byToken(c: Context<AppEnv>): boolean {
+  const expected = c.env.ADMIN_TOKEN;
+  const given = (c.req.header("Authorization") ?? "").replace(/^Bearer /, "");
+  if (!expected || !timingSafeEqual(expected, given)) return false;
+  c.set("standing", { admin: true, member: true, groups: new Set() });
+  return true;
+}
+
+/** Every call but sign-in: a key, a character who is not banned, and on a server for members a member. */
+export const requireKey: MiddlewareHandler<AppEnv> = async (c, next) => (await identify(c)) ?? next();
+
+/** As requireKey, or the admin tool. */
+export const requireReader: MiddlewareHandler<AppEnv> = async (c, next) => (byToken(c) ? next() : (await identify(c)) ?? next());
+
+/** An admin: the admin tool, or a character on the list. */
+export const requireAdmin: MiddlewareHandler<AppEnv> = async (c, next) => {
+  if (byToken(c)) return next();
+  const refused = await identify(c);
+  if (refused) return refused;
+  return (await standingOf(c)).admin ? next() : c.json({ error: "not_admin", message: "Only an admin of this server can do that." }, 403);
 };
+
+/** ⚠️ As requireAdmin, but to anybody else the calls behind it do not exist. */
+export const hiddenAdmin: MiddlewareHandler<AppEnv> = async (c, next) =>
+  byToken(c) || (!(await identify(c)) && (await standingOf(c)).admin) ? next() : c.notFound();

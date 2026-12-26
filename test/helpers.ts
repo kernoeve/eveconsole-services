@@ -49,14 +49,26 @@ beforeAll(async () => {
   const rsaJwk = await crypto.subtle.exportKey("jwk", rsa.publicKey) as JsonWebKey;
   const esJwk = await crypto.subtle.exportKey("jwk", es.publicKey) as JsonWebKey;
 
+  affiliations.clear();
   const real = globalThis.fetch;
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     if (url === "https://login.eveonline.com/oauth/jwks")
       return Response.json({ keys: [{ ...rsaJwk, kid: "rsa-key", alg: "RS256" }, { ...esJwk, kid: "ec-key", alg: "ES256" }] });
+    if (url === "https://esi.evetech.net/latest/characters/affiliation/") {
+      ASKED.count++;
+      if (ASKED.down) return new Response("", { status: 503 });
+      const [id] = JSON.parse(String(init?.body)) as number[];
+      const [corporation, alliance] = affiliations.get(id) ?? [1_000_001, undefined];
+      return Response.json([{ character_id: id, corporation_id: corporation, ...(alliance ? { alliance_id: alliance } : {}) }]);
+    }
     return real(input, init);
   });
 });
+
+/** Who each character flies for, as EVE's public list says. */
+export const affiliations = new Map<number, [corporation: number, alliance?: number]>();
+export const ASKED = { count: 0, down: false };
 
 // ── openapi.yaml ──────────────────────────────────────────────────────────────
 
@@ -94,8 +106,8 @@ export const DESCRIBED = Object.entries(spec.paths).flatMap(([path, calls]) =>
 // ── Calls ─────────────────────────────────────────────────────────────────────
 
 /** Calls the service, and holds the answer to openapi.yaml: every test here is a contract test too. */
-export async function call(url: string, init: RequestInit = {}): Promise<Response> {
-  const answer = await app.request(url, init, env);
+export async function call(url: string, init: RequestInit = {}, settings: object = {}): Promise<Response> {
+  const answer = await app.request(url, init, { ...env, ...settings });
   await meetsSpec(new URL(url), init.method ?? "GET", answer.clone());
   return answer;
 }

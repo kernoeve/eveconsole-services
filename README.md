@@ -1,23 +1,55 @@
 # EVE Console services
 
-The calls the EVE Console app makes on eveconsole.com: signing in with an EVE character, comments and shared documents, and hosting images so a Slack incoming webhook can show them. A webhook can only show an image at a public URL, and it cannot carry a file.
+The server behind the online services in [EVE Console](https://github.com/kernoeve/EveConsole): signing in with an EVE character, comments on items and places, shared articles, fits and layouts, articles in folders to browse, and hosting images so a Slack incoming webhook can show them.
 
-There is no website here and no upload page. It is a Cloudflare Worker with D1 for the records and R2 for the images, deployed apart from the homepage in the folder above.
+eveconsole.com runs one that is open to everyone. A corporation or an alliance can run its own, for its members only, and nothing on it goes through eveconsole.com. See [Running your own](#running-your-own).
 
-| Address | What it does |
+There is no website here: EVE Console is what shows it all. It is a Cloudflare Worker with D1 for the records and R2 for the images.
+
+| eveconsole.com's address | What it does |
 |---|---|
 | `api.eveconsole.com` | The calls below |
 | `img.eveconsole.com` | Serves stored images and nothing else |
+
+A server can also have one address for both.
 
 ## Signing in
 
 Signing in is optional in the app, and the services are unavailable until it is done. It belongs to the app's database, not to one machine: every client on that database shares one character and one key.
 
 1. The app runs the EVE sign-in itself, with PKCE, using an EVE application that has no scopes.
+   Each server has an application of its own, since EVE's tokens belong to the one that asked; `GET /v1/server` says which.
 2. It sends the access token to `POST /v1/auth/eve`. The token is checked against EVE's published keys and thrown away. A token issued to another application, or one carrying scopes, is refused.
 3. The answer holds a key. It stands for that character until signed out, and only its hash is stored here. It has no end date. When a character has changed hands, the new owner's first sign-in ends every key the old one had.
 
 Every other call sends `Authorization: Bearer <key>`.
+
+## Who may sign in, and who runs it
+
+A server is open to every EVE character when `SIGN_IN` is `everyone`. ⚠️ With anything else, or nothing, only its **members** may sign in, so a setting left out never opens one.
+
+Members, **admins** and any group of your own are lists of characters, corporations and alliances.
+
+- **A corporation on a list means whoever is in it now,** from EVE's public list, asked again at most once an hour. Somebody who leaves is refused within the hour, on a key they already have too. The key works again if they come back.
+- **While EVE is down,** the last answer counts for up to a day.
+- **Admins are characters, never a corporation:** otherwise whoever was let into it would run the server.
+- `ADMIN_CHARACTERS` names characters that are always admins, so nobody can lock the owner out.
+
+Admins make the folders and the groups, move articles, and can make the [admin calls](#admin-calls).
+
+## Folders
+
+Articles, and links to articles on other sites, can be put in a tree of folders to browse. One that is in no folder is still found by searching, and on what it is about.
+
+- **Only admins make folders,** and each says who may add to it: `everyone`, `groups` it names, or `admins`. One that says nothing goes by the folder above.
+- **The root is for admins,** always.
+- **`sharedEdit`** lets whoever may add to a folder also change what others put there, like a wiki. Without it only its author changes an article. Every version is kept, with who wrote it.
+- **Everyone who may use the server can read every folder.** The rules are about adding.
+- Only an empty folder can be deleted, so no article goes with one.
+
+## Links
+
+A link is an article on another site: its address, a title and a few words. The page is never fetched or copied; its own site serves it to whoever opens it. The address must be a page on the web, not a number or a machine on a network.
 
 ## Calls
 
@@ -25,9 +57,10 @@ Every other call sends `Authorization: Bearer <key>`.
 
 | Call | What it does |
 |---|---|
+| `GET /v1/server` | What this server is: `name`, `version`, `eveClientId`, and whether it is `open`. Needs no key |
 | `POST /v1/auth/eve` `{"accessToken": "…"}` | Signs in. Answers `key`, `character`, `limits`, `usage` |
 | `POST /v1/auth/sign-out` | Ends this key. The character's images stay |
-| `GET /v1/me` | `character`, `limits`, `usage` |
+| `GET /v1/me` | `character`, `admin`, `limits`, `usage` |
 | `POST /v1/images?expiresInDays=30` | Uploads the request body. Answers `201` with the image's fields below and `usage` |
 | `GET /v1/images?limit=100&cursor=…` | This character's active images, newest first, with `nextCursor`, `limits`, `usage` |
 | `POST /v1/images/delete` `{"ids": ["…"]}` | Deletes up to 90 of this character's images. Answers `deleted`, `notFound`, `usage` |
@@ -35,8 +68,12 @@ Every other call sends `Authorization: Bearer <key>`.
 | `GET /v1/subjects/{kind}` | Every subject of a kind that has anything, with how many comments and documents |
 | `GET /v1/comments?subject=type:587` | The comments on one subject, newest first |
 | `POST /v1/comments`, `PUT` and `DELETE /v1/comments/{id}` | Posts, changes and removes the character's own |
-| `GET /v1/documents?type=&subject=&author=&tag=&q=` | Shared articles, fits and layouts, without their text |
+| `GET /v1/documents?type=&subject=&author=&tag=&q=&folder=&browsable=` | Shared articles, fits, layouts and links, without their text |
 | `GET`, `PUT`, `DELETE /v1/documents/{id}`, `POST /v1/documents` | One document with its text, and the character's own |
+| `PUT /v1/documents/{id}/folder` `{"folderId": "…"}` | Moves it, or takes it out of the folders with `null`. Its author or an admin |
+| `GET /v1/folders` | The whole tree, and what the caller may do in each |
+| `POST /v1/folders`, `PUT` and `DELETE /v1/folders/{id}` | Makes, changes and deletes a folder. Admins |
+| `GET`, `POST /v1/groups`, `PUT` and `DELETE /v1/groups/{id}` | The lists of who may sign in, who runs it, and who may add to a folder. Admins |
 | `POST /v1/content/{id}/report` | Puts somebody else's comment or document in the review queue |
 | `DELETE /v1/content/mine` | Removes everything the character has posted |
 
@@ -48,16 +85,18 @@ A refusal answers `{"error": "<code>", "message": "…"}`:
 
 | Status | Code | Meaning |
 |---|---|---|
-| 400 | `bad_request`, `bad_expiry`, `token_has_scopes`, `bad_subject`, `empty`, `too_long`, `too_many_links`, `no_title`, `bad_tags`, `not_a_fit`, `not_a_layout`, `outside_picture`, `own_content` | The request is wrong |
+| 400 | `bad_request`, `bad_expiry`, `token_has_scopes`, `bad_subject`, `empty`, `too_long`, `too_many_links`, `no_title`, `bad_tags`, `not_a_fit`, `not_a_layout`, `outside_picture`, `own_content`, `bad_folder`, `bad_address` | The request is wrong |
 | 401 | `not_signed_in`, `invalid_token` | Sign in, or sign in again |
-| 403 | `banned` | This character may not use the service |
+| 403 | `banned`, `not_member` | This character may not use the service |
+| 403 | `folder_closed`, `not_admin` | This character may not do that here |
 | 404 | `not_found` | Not there, removed, or not this character's to change |
 | 409 | `storage_limit` | Delete some images first. Carries `limits` and `usage` |
 | 409 | `changed` | Edited somewhere else since it was read |
+| 409 | `not_empty`, `in_use`, `too_many` | About a folder or a group |
 | 413 | `image_too_large` | Over the size limit |
 | 415 | `not_an_image` | Not a real PNG or JPEG |
 | 429 | `daily_limit` | Over one of the day's limits, with `Retry-After`. Deleting does not give any back |
-| 502 | `eve_unavailable` | EVE's keys could not be read. Try again |
+| 502 | `eve_unavailable` | EVE's keys, or who a character flies for, could not be read. Try again |
 
 ## Limits
 
@@ -70,18 +109,18 @@ Per character, set in `wrangler.jsonc`:
 - 50 comments, 20 documents, 100 edits and 20 reports a UTC day
 - 2,000 characters and 3 links a comment; 50,000 characters an article
 
-Any EVE character may sign in, and characters are free to create, so signing in gives tracking rather than a gate. The limits and bans do that job.
+On a server open to everyone, any EVE character may sign in, and characters are free to create, so signing in gives tracking rather than a gate. The limits and bans do that job.
 
 ## Images
 
 - **PNG and JPEG only,** judged from the bytes. The stored type comes from there, never from the request, and images are served with `nosniff` and a sandbox policy so a browser treats them only as pictures. A Worker cannot decode an image, so this checks the file's structure rather than its pixels.
-- **URLs are public** to anyone who has one. The address holds 128 random bits, so it cannot be guessed.
+- **URLs are public** to anyone who has one, ⚠️ on a server for members too: Slack has to be able to fetch them. The address holds 128 random bits, so it cannot be guessed.
 - **Expiry:** an image stops being served the moment it expires, and a daily job deletes it. Expired images do not count against the limit.
 
 ## Comments and documents
 
 - **A subject is an EVE id with its kind:** an item type, a system, a constellation, a region or an NPC station. A player's structure is refused, since a comment on one would tell every reader it exists.
-- **Public means everyone signed in.** Reading needs a sign-in as well. Visibility is a column from the start, so narrower audiences can come later.
+- **Everyone who may use the server can read everything on it.** Reading needs a sign-in as well. A narrower audience is a server of its own.
 - **One table holds every type,** so removing, reporting and banning are written once.
 - **An edit keeps the text it replaced.** A report names the version it was about.
 - **Removed is a mark first.** What its author removed is deleted for good after 30 days, unless a report on it is still open. What an admin or a ban removed is kept as the record of why.
@@ -97,7 +136,7 @@ A running app calls `POST /v1/presence` and is told when to call again. It is fo
 
 ## Admin calls
 
-These need `Authorization: Bearer <ADMIN_TOKEN>`. Without it they answer as if they did not exist. The admin tool, a site of its own, is what calls them.
+These need `Authorization: Bearer` with the server's `ADMIN_TOKEN`, or with the key of an admin character. To anybody else they answer as if they did not exist. Every decision is written down with who made it.
 
 | Call | What it does |
 |---|---|
@@ -116,16 +155,23 @@ These need `Authorization: Bearer <ADMIN_TOKEN>`. Without it they answer as if t
 | `GET /v1/admin/images/{id}`, `POST …/take-down` | Who uploaded an image, and removing it |
 | `GET /v1/admin/log?before=` | Every admin action, newest first; `nextBefore` is where the next page starts |
 
-## Setting it up
+## Running your own
 
-Run these from this folder. ⚠️ The config has to stay `wrangler.jsonc`; the note at the top of it says why.
+It needs a Cloudflare account; the free plan is enough for a corporation. R2 asks for a card on file even on the free plan. Run these from a copy of this repository.
 
-1. Register an EVE application at [developers.eveonline.com](https://developers.eveonline.com/applications) with no scopes. Put its Client ID in `EVE_CLIENT_ID`.
-2. `npx wrangler d1 create eveconsole-services`, and put the id in `database_id`.
-3. `npx wrangler r2 bucket create eveconsole-images`
-4. `npx wrangler r2 bucket lifecycle add eveconsole-images expire-all --expire-days 366` as a backstop behind the daily job.
-5. `npx wrangler secret put ADMIN_TOKEN`, with a long random value.
-6. `npm run deploy`. It applies the [migrations](migrations) and then deploys.
+1. Register an EVE application at [developers.eveonline.com](https://developers.eveonline.com/applications) with **no scopes** and the callback `http://localhost:5050/callback`, which is where EVE Console listens.
+2. In `wrangler.jsonc`:
+   - give it a `name` and routes of your own, or remove `routes` and set `workers_dev` to `true` for a free `workers.dev` address
+   - put that address in `API_HOST` and `IMAGE_HOST`; the two may be the same
+   - put the application's Client ID in `EVE_CLIENT_ID`, and a name in `SERVER_NAME`
+   - ⚠️ **remove `SIGN_IN`**, so that only members may sign in
+   - add `ADMIN_CHARACTERS` with your character's id
+3. `npm ci`, then `npx wrangler d1 create eveconsole-services`, and put the id in `database_id`.
+4. `npx wrangler r2 bucket create eveconsole-images`, then `npx wrangler r2 bucket lifecycle add eveconsole-images expire-all --expire-days 366` as a backstop behind the daily job. Bucket names are per account, so change them here and in `wrangler.jsonc` if one is taken.
+5. `npm run deploy`. It applies the [migrations](migrations) and then deploys.
+6. Sign in from EVE Console, then add your corporation or alliance to **Members**.
+
+`npx wrangler secret put ADMIN_TOKEN` is only for a tool that makes the admin calls without a character. Leave it out and there is no such token.
 
 A change to the tables is a new file in `migrations/`. ⚠️ Never edit one that has been deployed: D1 runs each once.
 
@@ -135,6 +181,11 @@ A change to the tables is a new file in `migrations/`. ⚠️ Never edit one tha
 npm ci
 npm run typecheck
 npm test
+npm run bundle
 ```
 
-The tests run in the Workers runtime against local D1 and R2, with the real migrations. Tokens are signed with real keys and checked the real way; only the fetch of EVE's key set is faked.
+The tests run in the Workers runtime against local D1 and R2, with the real migrations. Tokens are signed with real keys and checked the real way; only what EVE answers is faked.
+
+## Licence
+
+[GPL-3.0](LICENSE), as EVE Console itself.

@@ -432,7 +432,7 @@ describe("the admin's characters", () => {
 });
 
 afterAll(() => {
-  // The image and sign-in calls are made by the other file.
-  const here = DESCRIBED.filter((d) => !/\/v1\/(images|auth|me)/.test(d));
+  // The others are made by the other files.
+  const here = DESCRIBED.filter((d) => !/\/v1\/(images|auth|me|server|folders|groups)|\/folder$/.test(d));
   expect(here.filter((d) => !CALLED.has(d)), "calls in openapi.yaml no test makes").toEqual([]);
 });

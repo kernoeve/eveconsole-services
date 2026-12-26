@@ -1,8 +1,9 @@
 {
   "name": "eveconsole-services",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
-  "description": "Services the EVE Console app calls on eveconsole.com: sign-in with an EVE character, image hosting for Slack webhooks, and comments and shared documents.",
+  "license": "GPL-3.0-only",
+  "description": "The server behind EVE Console's online services: sign-in with an EVE character, comments, shared articles, fits and layouts, and image hosting for Slack webhooks. Run your own for a corporation or an alliance.",
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
@@ -10,7 +11,8 @@
     "deploy": "npm run migrate && wrangler deploy",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "contract": "node contract.mjs"
+    "contract": "node scripts/contract.mjs",
+    "bundle": "node scripts/bundle.mjs"
   },
   "dependencies": {
     "hono": "^4.6.0"

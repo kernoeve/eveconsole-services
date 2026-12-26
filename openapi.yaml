@@ -3,13 +3,19 @@
 openapi: 3.1.0
 info:
   title: EVE Console online services
-  version: 0.2.0
+  version: 0.3.0
 servers:
   - url: https://api.eveconsole.com
 security:
   - key: []
 
 paths:
+  /v1/server:
+    get:
+      summary: What this server is, for an app that has not signed in yet
+      security: []
+      responses:
+        "200": { description: This server, content: { application/json: { schema: { $ref: "#/components/schemas/Server" } } } }
   /v1/auth/eve:
     post:
       summary: Signs in with an EVE access token that carries no scopes
@@ -34,6 +40,7 @@ paths:
         "200": { description: The character, content: { application/json: { schema: { $ref: "#/components/schemas/Me" } } } }
         "401": { $ref: "#/components/responses/Refused" }
         "403": { $ref: "#/components/responses/Refused" }
+        "502": { $ref: "#/components/responses/Refused" }
   /v1/presence:
     post:
       summary: Says the app is running. Call again after nextInSeconds
@@ -42,6 +49,7 @@ paths:
         "200": { description: Noted, content: { application/json: { schema: { $ref: "#/components/schemas/PresenceAnswer" } } } }
         "401": { $ref: "#/components/responses/Refused" }
         "403": { $ref: "#/components/responses/Refused" }
+        "502": { $ref: "#/components/responses/Refused" }
 
   /v1/images:
     get:
@@ -53,6 +61,7 @@ paths:
         "200": { description: A page, content: { application/json: { schema: { $ref: "#/components/schemas/ImagePage" } } } }
         "401": { $ref: "#/components/responses/Refused" }
         "403": { $ref: "#/components/responses/Refused" }
+        "502": { $ref: "#/components/responses/Refused" }
     post:
       summary: Uploads the request body, a PNG or JPEG
       parameters:
@@ -67,6 +76,7 @@ paths:
         "413": { $ref: "#/components/responses/Refused" }
         "415": { $ref: "#/components/responses/Refused" }
         "429": { $ref: "#/components/responses/Refused" }
+        "502": { $ref: "#/components/responses/Refused" }
   /v1/images/delete:
     post:
       summary: Deletes up to 90 of this character's images
@@ -76,6 +86,7 @@ paths:
         "400": { $ref: "#/components/responses/Refused" }
         "401": { $ref: "#/components/responses/Refused" }
         "403": { $ref: "#/components/responses/Refused" }
+        "502": { $ref: "#/components/responses/Refused" }
 
   /v1/subjects/{kind}:
     get:
@@ -87,6 +98,7 @@ paths:
         "400": { $ref: "#/components/responses/Refused" }
         "401": { $ref: "#/components/responses/Refused" }
         "403": { $ref: "#/components/responses/Refused" }
+        "502": { $ref: "#/components/responses/Refused" }
 
   /v1/comments:
     get:
@@ -100,6 +112,7 @@ paths:
         "400": { $ref: "#/components/responses/Refused" }
         "401": { $ref: "#/components/responses/Refused" }
         "403": { $ref: "#/components/responses/Refused" }
+        "502": { $ref: "#/components/responses/Refused" }
     post:
       summary: Posts a comment
       requestBody: { $ref: "#/components/requestBodies/NewComment" }
@@ -109,6 +122,7 @@ paths:
         "401": { $ref: "#/components/responses/Refused" }
         "403": { $ref: "#/components/responses/Refused" }
         "429": { $ref: "#/components/responses/Refused" }
+        "502": { $ref: "#/components/responses/Refused" }
   /v1/comments/{id}:
     parameters:
       - { $ref: "#/components/parameters/id" }
@@ -123,6 +137,7 @@ paths:
         "404": { $ref: "#/components/responses/Refused" }
         "409": { $ref: "#/components/responses/Refused" }
         "429": { $ref: "#/components/responses/Refused" }
+        "502": { $ref: "#/components/responses/Refused" }
     delete:
       summary: Removes one of the caller's own comments
       responses:
@@ -130,16 +145,19 @@ paths:
         "401": { $ref: "#/components/responses/Refused" }
         "403": { $ref: "#/components/responses/Refused" }
         "404": { $ref: "#/components/responses/Refused" }
+        "502": { $ref: "#/components/responses/Refused" }
 
   /v1/documents:
     get:
-      summary: Shared articles, fits and layouts, newest first, without their text
+      summary: Shared articles, fits, layouts and links, newest first, without their text
       parameters:
         - { name: type, in: query, schema: { $ref: "#/components/schemas/DocumentType" } }
         - { name: subject, in: query, description: "kind:id, such as type:587", schema: { type: string } }
         - { name: author, in: query, description: "A character id, or me", schema: { type: string } }
         - { name: tag, in: query, schema: { type: string } }
         - { name: q, in: query, description: Words in the title, schema: { type: string } }
+        - { name: folder, in: query, description: Only what is in this folder, schema: { type: string } }
+        - { name: browsable, in: query, description: Only what is in a folder, schema: { type: boolean } }
         - { $ref: "#/components/parameters/limit" }
         - { $ref: "#/components/parameters/cursor" }
       responses:
@@ -147,6 +165,7 @@ paths:
         "400": { $ref: "#/components/responses/Refused" }
         "401": { $ref: "#/components/responses/Refused" }
         "403": { $ref: "#/components/responses/Refused" }
+        "502": { $ref: "#/components/responses/Refused" }
     post:
       summary: Shares a document
       requestBody: { $ref: "#/components/requestBodies/NewDocument" }
@@ -156,6 +175,7 @@ paths:
         "401": { $ref: "#/components/responses/Refused" }
         "403": { $ref: "#/components/responses/Refused" }
         "429": { $ref: "#/components/responses/Refused" }
+        "502": { $ref: "#/components/responses/Refused" }
   /v1/documents/{id}:
     parameters:
       - { $ref: "#/components/parameters/id" }
@@ -166,8 +186,9 @@ paths:
         "401": { $ref: "#/components/responses/Refused" }
         "403": { $ref: "#/components/responses/Refused" }
         "404": { $ref: "#/components/responses/Refused" }
+        "502": { $ref: "#/components/responses/Refused" }
     put:
-      summary: Changes one of the caller's own documents, from the version they last read
+      summary: Changes a document the caller may edit, from the version they last read
       requestBody: { $ref: "#/components/requestBodies/DocumentEdit" }
       responses:
         "200": { description: As it is now, content: { application/json: { schema: { $ref: "#/components/schemas/Document" } } } }
@@ -177,6 +198,7 @@ paths:
         "404": { $ref: "#/components/responses/Refused" }
         "409": { $ref: "#/components/responses/Refused" }
         "429": { $ref: "#/components/responses/Refused" }
+        "502": { $ref: "#/components/responses/Refused" }
     delete:
       summary: Removes one of the caller's own documents
       responses:
@@ -184,6 +206,103 @@ paths:
         "401": { $ref: "#/components/responses/Refused" }
         "403": { $ref: "#/components/responses/Refused" }
         "404": { $ref: "#/components/responses/Refused" }
+        "502": { $ref: "#/components/responses/Refused" }
+
+  /v1/documents/{id}/folder:
+    parameters:
+      - { $ref: "#/components/parameters/id" }
+    put:
+      summary: Moves an article or a link to another folder, or out of them. Its author or an admin
+      requestBody: { $ref: "#/components/requestBodies/Move" }
+      responses:
+        "200": { description: As it is now, content: { application/json: { schema: { $ref: "#/components/schemas/Document" } } } }
+        "400": { $ref: "#/components/responses/Refused" }
+        "401": { $ref: "#/components/responses/Refused" }
+        "403": { $ref: "#/components/responses/Refused" }
+        "404": { $ref: "#/components/responses/Refused" }
+        "502": { $ref: "#/components/responses/Refused" }
+
+  /v1/folders:
+    get:
+      summary: Every folder, in order, with what the caller may do in each
+      responses:
+        "200": { description: The tree, content: { application/json: { schema: { $ref: "#/components/schemas/Folders" } } } }
+        "401": { $ref: "#/components/responses/Refused" }
+        "403": { $ref: "#/components/responses/Refused" }
+        "502": { $ref: "#/components/responses/Refused" }
+    post:
+      summary: Makes a folder. Admins only
+      requestBody: { $ref: "#/components/requestBodies/NewFolder" }
+      responses:
+        "201": { description: Made, content: { application/json: { schema: { $ref: "#/components/schemas/Folder" } } } }
+        "400": { $ref: "#/components/responses/Refused" }
+        "401": { $ref: "#/components/responses/Refused" }
+        "403": { $ref: "#/components/responses/Refused" }
+        "409": { $ref: "#/components/responses/Refused" }
+        "502": { $ref: "#/components/responses/Refused" }
+  /v1/folders/{id}:
+    parameters:
+      - { $ref: "#/components/parameters/id" }
+    put:
+      summary: Renames, moves or changes the rules of a folder. What is left out stays. Admins only
+      requestBody: { $ref: "#/components/requestBodies/FolderEdit" }
+      responses:
+        "200": { description: As it is now, content: { application/json: { schema: { $ref: "#/components/schemas/Folder" } } } }
+        "400": { $ref: "#/components/responses/Refused" }
+        "401": { $ref: "#/components/responses/Refused" }
+        "403": { $ref: "#/components/responses/Refused" }
+        "404": { $ref: "#/components/responses/Refused" }
+        "502": { $ref: "#/components/responses/Refused" }
+    delete:
+      summary: Deletes an empty folder. Admins only
+      responses:
+        "200": { description: Deleted, content: { application/json: { schema: { $ref: "#/components/schemas/Removed" } } } }
+        "401": { $ref: "#/components/responses/Refused" }
+        "403": { $ref: "#/components/responses/Refused" }
+        "404": { $ref: "#/components/responses/Refused" }
+        "409": { $ref: "#/components/responses/Refused" }
+        "502": { $ref: "#/components/responses/Refused" }
+
+  /v1/groups:
+    get:
+      summary: The lists of who may sign in, who runs the server, and who may add to a folder. Admins only
+      responses:
+        "200": { description: The groups, content: { application/json: { schema: { $ref: "#/components/schemas/Groups" } } } }
+        "401": { $ref: "#/components/responses/Refused" }
+        "403": { $ref: "#/components/responses/Refused" }
+        "502": { $ref: "#/components/responses/Refused" }
+    post:
+      summary: Makes a group. Admins only
+      requestBody: { $ref: "#/components/requestBodies/NewGroup" }
+      responses:
+        "201": { description: Made, content: { application/json: { schema: { $ref: "#/components/schemas/Group" } } } }
+        "400": { $ref: "#/components/responses/Refused" }
+        "401": { $ref: "#/components/responses/Refused" }
+        "403": { $ref: "#/components/responses/Refused" }
+        "409": { $ref: "#/components/responses/Refused" }
+        "502": { $ref: "#/components/responses/Refused" }
+  /v1/groups/{id}:
+    parameters:
+      - { name: id, in: path, required: true, description: "An id, or members or admins", schema: { type: string } }
+    put:
+      summary: Renames a group and sets its members. Admins only
+      requestBody: { $ref: "#/components/requestBodies/GroupEdit" }
+      responses:
+        "200": { description: As it is now, content: { application/json: { schema: { $ref: "#/components/schemas/Group" } } } }
+        "400": { $ref: "#/components/responses/Refused" }
+        "401": { $ref: "#/components/responses/Refused" }
+        "403": { $ref: "#/components/responses/Refused" }
+        "404": { $ref: "#/components/responses/Refused" }
+        "502": { $ref: "#/components/responses/Refused" }
+    delete:
+      summary: Deletes a group no folder names. Admins only
+      responses:
+        "200": { description: Deleted, content: { application/json: { schema: { $ref: "#/components/schemas/Removed" } } } }
+        "401": { $ref: "#/components/responses/Refused" }
+        "403": { $ref: "#/components/responses/Refused" }
+        "404": { $ref: "#/components/responses/Refused" }
+        "409": { $ref: "#/components/responses/Refused" }
+        "502": { $ref: "#/components/responses/Refused" }
 
   /v1/content/mine:
     delete:
@@ -192,6 +311,7 @@ paths:
         "200": { description: Removed, content: { application/json: { schema: { $ref: "#/components/schemas/Removed" } } } }
         "401": { $ref: "#/components/responses/Refused" }
         "403": { $ref: "#/components/responses/Refused" }
+        "502": { $ref: "#/components/responses/Refused" }
   /v1/content/{id}/report:
     parameters:
       - { $ref: "#/components/parameters/id" }
@@ -205,6 +325,7 @@ paths:
         "403": { $ref: "#/components/responses/Refused" }
         "404": { $ref: "#/components/responses/Refused" }
         "429": { $ref: "#/components/responses/Refused" }
+        "502": { $ref: "#/components/responses/Refused" }
 
 components:
   securitySchemes:
@@ -223,6 +344,11 @@ components:
     CommentEdit: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/CommentEdit" } } } }
     NewDocument: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/NewDocument" } } } }
     DocumentEdit: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/DocumentEdit" } } } }
+    Move: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/Move" } } } }
+    NewFolder: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/NewFolder" } } } }
+    FolderEdit: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/FolderEdit" } } } }
+    NewGroup: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/NewGroup" } } } }
+    GroupEdit: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/GroupEdit" } } } }
     Report: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ReportRequest" } } } }
 
   responses:
@@ -294,10 +420,21 @@ components:
       required: [signedOut]
       properties: { signedOut: { type: boolean } }
       additionalProperties: false
+    Server:
+      type: object
+      required: [name, version, protocol, eveClientId, open]
+      properties:
+        name: { type: string }
+        version: { type: string }
+        protocol: { type: integer, description: Goes up when an older app could not use this server }
+        eveClientId: { type: string, description: The EVE application to sign in with }
+        open: { type: boolean, description: Whether any EVE character may sign in }
+      additionalProperties: false
     Me:
       type: object
-      required: [character, limits, usage]
+      required: [character, admin, limits, usage]
       properties:
+        admin: { type: boolean, description: Whether this character runs the server }
         character: { $ref: "#/components/schemas/Character" }
         limits: { $ref: "#/components/schemas/Limits" }
         usage: { $ref: "#/components/schemas/Usage" }
@@ -425,39 +562,47 @@ components:
 
     DocumentType:
       type: string
-      enum: [article, fit, layout]
+      enum: [article, fit, layout, link]
     ListedDocument:
       type: object
-      required: [id, type, title, excerpt, tags, subjects, author, createdAt, updatedAt, version, mine]
+      required: [id, type, title, excerpt, url, folderId, tags, subjects, author, createdAt, updatedAt, editedBy, version, mine, mayEdit]
       properties:
         id: { type: string }
         type: { $ref: "#/components/schemas/DocumentType" }
         title: { type: string }
-        excerpt: { type: string, description: The start of an article. Empty for the others }
+        excerpt: { type: string, description: The start of an article or a link. Empty for the others }
+        url: { type: [string, "null"], description: Where a link goes }
+        folderId: { type: [string, "null"], description: The folder it can be browsed in }
         tags: { type: array, items: { type: string } }
         subjects: { type: array, items: { $ref: "#/components/schemas/Subject" } }
         author: { $ref: "#/components/schemas/Character" }
         createdAt: { type: string }
         updatedAt: { type: string }
+        editedBy: { description: Who last changed it when that was not its author, anyOf: [{ $ref: "#/components/schemas/Character" }, { type: "null" }] }
         version: { type: integer }
         mine: { type: boolean }
+        mayEdit: { type: boolean }
       additionalProperties: false
     Document:
       type: object
-      required: [id, type, title, excerpt, tags, subjects, author, createdAt, updatedAt, version, mine, body]
-      description: "body is Markdown for an article, EFT text for a fit and JSON for a layout"
+      required: [id, type, title, excerpt, url, folderId, tags, subjects, author, createdAt, updatedAt, editedBy, version, mine, mayEdit, body]
+      description: "body is Markdown for an article, EFT text for a fit, JSON for a layout, and a few plain words for a link"
       properties:
         id: { type: string }
         type: { $ref: "#/components/schemas/DocumentType" }
         title: { type: string }
         excerpt: { type: string }
+        url: { type: [string, "null"], description: Where a link goes }
+        folderId: { type: [string, "null"], description: The folder it can be browsed in }
         tags: { type: array, items: { type: string } }
         subjects: { type: array, items: { $ref: "#/components/schemas/Subject" } }
         author: { $ref: "#/components/schemas/Character" }
         createdAt: { type: string }
         updatedAt: { type: string }
+        editedBy: { description: Who last changed it when that was not its author, anyOf: [{ $ref: "#/components/schemas/Character" }, { type: "null" }] }
         version: { type: integer }
         mine: { type: boolean }
+        mayEdit: { type: boolean }
         body: { type: string }
       additionalProperties: false
     DocumentPage:
@@ -476,6 +621,8 @@ components:
         body: { type: string }
         tags: { type: array, items: { type: string } }
         subjects: { type: array, items: { $ref: "#/components/schemas/Subject" } }
+        url: { type: string, description: Needed for a link }
+        folderId: { type: [string, "null"] }
     DocumentEdit:
       type: object
       required: [title, body, version]
@@ -484,7 +631,103 @@ components:
         body: { type: string }
         tags: { type: array, items: { type: string } }
         subjects: { type: array, items: { $ref: "#/components/schemas/Subject" } }
+        url: { type: string, description: Needed for a link }
+        folderId: { type: [string, "null"], description: Left out, it stays where it is }
         version: { type: integer, description: The version this change was made from }
+    Move:
+      type: object
+      required: [folderId]
+      properties: { folderId: { type: [string, "null"] } }
+
+    AddRule:
+      type: string
+      enum: [everyone, groups, admins]
+      description: Who may add to a folder
+    Folder:
+      type: object
+      required: [id, parentId, name, position, documents, own, add, groups, sharedEdit, mayAdd]
+      properties:
+        id: { type: string }
+        parentId: { type: [string, "null"], description: Null directly under the root, where only admins may add }
+        name: { type: string }
+        position: { type: integer }
+        documents: { type: integer, description: How many are in it, not counting the folders inside }
+        own: { $ref: "#/components/schemas/FolderRules" }
+        add: { $ref: "#/components/schemas/AddRule" }
+        groups: { type: array, items: { $ref: "#/components/schemas/GroupName" } }
+        sharedEdit: { type: boolean, description: Whether whoever may add here may also change what others put here }
+        mayAdd: { type: boolean, description: Whether the caller may }
+      additionalProperties: false
+    FolderRules:
+      type: object
+      required: [add, groups, sharedEdit]
+      description: What the folder itself says. Null goes by the folder above
+      properties:
+        add: { anyOf: [{ $ref: "#/components/schemas/AddRule" }, { type: "null" }] }
+        groups: { type: array, items: { type: string } }
+        sharedEdit: { type: [boolean, "null"] }
+      additionalProperties: false
+    Folders:
+      type: object
+      required: [folders, mayManage]
+      properties:
+        folders: { type: array, items: { $ref: "#/components/schemas/Folder" } }
+        mayManage: { type: boolean, description: Whether the caller may make and change folders }
+      additionalProperties: false
+    NewFolder:
+      type: object
+      required: [name]
+      properties: &folder
+        name: { type: string }
+        parentId: { type: [string, "null"] }
+        position: { type: integer }
+        add: { anyOf: [{ $ref: "#/components/schemas/AddRule" }, { type: "null" }] }
+        groups: { type: array, items: { type: string }, description: Group ids, when add is groups }
+        sharedEdit: { type: [boolean, "null"] }
+    FolderEdit:
+      type: object
+      properties: *folder
+
+    GroupName:
+      type: object
+      required: [id, name]
+      properties:
+        id: { type: string }
+        name: { type: string }
+      additionalProperties: false
+    GroupMember:
+      type: object
+      required: [kind, id]
+      properties:
+        kind: { type: string, enum: [character, corporation, alliance] }
+        id: { type: integer }
+      additionalProperties: false
+    Group:
+      type: object
+      required: [id, name, builtIn, members]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        builtIn: { type: boolean, description: "members and admins, which are always there" }
+        members: { type: array, items: { $ref: "#/components/schemas/GroupMember" } }
+      additionalProperties: false
+    Groups:
+      type: object
+      required: [groups]
+      properties: { groups: { type: array, items: { $ref: "#/components/schemas/Group" } } }
+      additionalProperties: false
+    NewGroup:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string }
+        members: { type: array, items: { $ref: "#/components/schemas/GroupMember" } }
+    GroupEdit:
+      type: object
+      required: [members]
+      properties:
+        name: { type: string }
+        members: { type: array, items: { $ref: "#/components/schemas/GroupMember" } }
 
     Removed:
       type: object

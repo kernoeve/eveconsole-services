@@ -1,9 +1,8 @@
 // The services the EVE Console app calls. A Worker of its own, apart from the homepage's: nothing
 // here can take the homepage down, and uploaded images never share its address.
 //
-// ⚠️ This file must stay wrangler.jsonc. Wrangler looks for a .jsonc all the way up the folders
-// before it looks for a .toml, so a wrangler.toml here loses to the homepage's config in the folder
-// above, and a deploy from here would deploy the homepage.
+// This is eveconsole.com's own configuration. For a server of your own, change the name, the
+// addresses, the database id, the EVE application and SIGN_IN; README.md goes through it.
 //
 // README.md has the setup steps. EVE_CLIENT_ID is public, like the app's own; ADMIN_TOKEN is a
 // secret (npx wrangler secret put ADMIN_TOKEN).
@@ -17,7 +16,10 @@
     { "pattern": "img.eveconsole.com", "custom_domain": true }
   ],
   "vars": {
-    "SERVICE_VERSION": "0.2.0",
+    "SERVICE_VERSION": "0.3.0",
+    "SERVER_NAME": "EVE Console",
+    // ⚠️ Without this line only members may sign in.
+    "SIGN_IN": "everyone",
     "API_HOST": "api.eveconsole.com",
     "IMAGE_HOST": "img.eveconsole.com",
     "EVE_CLIENT_ID": "cb852ea95cbd4773b52215c3f85c3785",

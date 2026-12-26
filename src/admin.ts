@@ -1,31 +1,24 @@
 // The calls behind the admin tool: who has signed in, what they have posted, what has been
-// reported, and the decisions about it. Every change is written to admin_log.
+// reported, and the decisions about it. The admin tool's token opens them, and so does the key of an
+// admin character. Every change is written to admin_log.
 
 import { Hono } from "hono";
-import { timingSafeEqual } from "./crypto";
+import { hiddenAdmin } from "./auth";
 import { findContent, holds, listContent, removeAllOf, removeContent, restoreBanned, restoreContent, type ContentRow, type ContentType } from "./content";
 import { decodeCursor, encodeCursor, nowIso, usage } from "./db";
 import type { AppEnv, Bindings } from "./env";
 import { fail, pageSize, readJson } from "./http";
 import { banImages, imageUrl, listImages, ownerOf, takeDown } from "./images";
+import { log } from "./log";
 import { onlineSince } from "./presence";
 import { decideReports, openReports, reportsAbout, type ReportRow } from "./reports";
+import { DOCUMENT_TYPES } from "./text";
 
 export const admin = new Hono<AppEnv>();
 
-// ⚠️ Without the token these answer as if they did not exist.
-admin.use("*", async (c, next) => {
-  const expected = c.env.ADMIN_TOKEN;
-  const given = (c.req.header("Authorization") ?? "").replace(/^Bearer /, "");
-  if (!expected || !timingSafeEqual(expected, given)) return c.notFound();
-  await next();
-});
+admin.use("*", hiddenAdmin);
 
-const CONTENT_TYPES: ContentType[] = ["comment", "article", "fit", "layout"];
-
-const log = (db: D1Database, action: string, characterId: number | null, contentId: string | null, detail = "") =>
-  db.prepare(`INSERT INTO admin_log (at, action, character_id, content_id, detail) VALUES (?1, ?2, ?3, ?4, ?5)`)
-    .bind(nowIso(), action, characterId, contentId, detail).run();
+const CONTENT_TYPES: ContentType[] = ["comment", ...DOCUMENT_TYPES];
 
 const text = (value: unknown, most: number): string => (typeof value === "string" ? value.trim().slice(0, most) : "");
 
@@ -141,7 +134,7 @@ admin.put("/characters/:id/note", async (c) => {
   const saved = await c.env.DB.prepare(`UPDATE characters SET note = ?2, note_at = ?3 WHERE character_id = ?1`)
     .bind(id, text(sent.note, 10_000), nowIso()).run();
   if (saved.meta.changes === 0) return c.notFound();
-  await log(c.env.DB, "note", id, null);
+  await log(c, "note", id, null);
   return c.json(await oneCharacter(c.env, id));
 });
 
@@ -176,7 +169,7 @@ admin.post("/characters/:id/ban", async (c) => {
   ]);
   const contentRemoved = await removeAllOf(c.env.DB, id, "ban", reason);
   const imagesRemoved = await banImages(c.env.DB, c.env.IMAGES, id);
-  await log(c.env.DB, "ban", id, null, `${until ? `until ${until}` : "for good"}: ${reason}`);
+  await log(c, "ban", id, null, `${until ? `until ${until}` : "for good"}: ${reason}`);
   return c.json({ banned: true, until, imagesRemoved, contentRemoved });
 });
 
@@ -185,7 +178,7 @@ admin.post("/characters/:id/unban", async (c) => {
   if (!id) return fail(c, 400, "bad_request", "That is not a character id.");
   await c.env.DB.prepare(`UPDATE characters SET banned_at = NULL, ban_reason = NULL, banned_until = NULL WHERE character_id = ?1`).bind(id).run();
   const contentRestored = await restoreBanned(c.env.DB, id);
-  await log(c.env.DB, "unban", id, null);
+  await log(c, "unban", id, null);
   return c.json({ banned: false, contentRestored });
 });
 
@@ -197,7 +190,7 @@ const shownReport = (r: ReportRow) => ({
 });
 
 const shownContent = (r: ContentRow, reports: ReportRow[]) => ({
-  id: r.id, type: r.type, title: r.title, body: r.body, tags: JSON.parse(r.tags) as string[], subjects: JSON.parse(r.subjects) as object[],
+  id: r.id, type: r.type, title: r.title, body: r.body, url: r.url, folderId: r.folder_id, tags: JSON.parse(r.tags) as string[], subjects: JSON.parse(r.subjects) as object[],
   author: { id: r.character_id, name: r.name }, version: r.version, createdAt: r.created_at, updatedAt: r.updated_at,
   removed: r.removed_at ? { at: r.removed_at, by: r.removed_by, reason: r.removed_reason ?? "" } : null,
   reports: reports.filter((x) => x.content_id === r.id).map(shownReport),
@@ -232,7 +225,7 @@ admin.get("/content/:id", async (c) => {
   if (!row) return c.notFound();
   const [reports, versions] = await Promise.all([
     reportsAbout(c.env.DB, [row.id]),
-    c.env.DB.prepare(`SELECT version, title, body, replaced_at AS replacedAt FROM content_versions WHERE content_id = ?1 ORDER BY version DESC`)
+    c.env.DB.prepare(`SELECT version, title, body, url, edited_by AS editedBy, replaced_at AS replacedAt FROM content_versions WHERE content_id = ?1 ORDER BY version DESC`)
       .bind(row.id).all(),
   ]);
   return c.json({ ...shownContent(row, reports), versions: versions.results });
@@ -243,7 +236,7 @@ admin.post("/content/:id/dismiss", async (c) => {
   const row = await findContent(c.env.DB, c.req.param("id"));
   if (!row) return c.notFound();
   const closed = await decideReports(c.env.DB, row.id, "dismissed");
-  await log(c.env.DB, "dismiss", row.character_id, row.id, `${closed} reports`);
+  await log(c, "dismiss", row.character_id, row.id, `${closed} reports`);
   return c.json({ dismissed: closed });
 });
 
@@ -257,7 +250,7 @@ admin.post("/content/:id/take-down", async (c) => {
   if (!removed && row.removed_by !== "admin")
     await c.env.DB.prepare(`UPDATE content SET removed_by = 'admin', removed_reason = ?2 WHERE id = ?1`).bind(row.id, reason).run();
   const closed = await decideReports(c.env.DB, row.id, "upheld");
-  await log(c.env.DB, "take-down", row.character_id, row.id, reason);
+  await log(c, "take-down", row.character_id, row.id, reason);
   return c.json({ removed: true, upheld: closed });
 });
 
@@ -265,7 +258,7 @@ admin.post("/content/:id/restore", async (c) => {
   const row = await findContent(c.env.DB, c.req.param("id"));
   if (!row) return c.notFound();
   if (!await restoreContent(c.env.DB, row.id)) return fail(c, 409, "not_removed", "Only what an admin or a ban removed can be put back.");
-  await log(c.env.DB, "restore", row.character_id, row.id);
+  await log(c, "restore", row.character_id, row.id);
   return c.json({ restored: true });
 });
 
@@ -280,7 +273,7 @@ admin.post("/images/:id/take-down", async (c) => {
   const id = c.req.param("id");
   const found = await ownerOf(c.env.DB, id);
   if (!await takeDown(c.env.DB, c.env.IMAGES, id)) return c.notFound();
-  await log(c.env.DB, "image-take-down", found?.characterId ?? null, id);
+  await log(c, "image-take-down", found?.characterId ?? null, id);
   return c.json({ removed: true });
 });
 
@@ -306,8 +299,8 @@ admin.get("/stats", async (c) => {
 admin.get("/log", async (c) => {
   const limit = pageSize(c.req.query("limit"), 100, 500), before = characterId(c.req.query("before") ?? "") ?? Number.MAX_SAFE_INTEGER;
   const rows = await c.env.DB.prepare(
-    `SELECT l.id, l.at, l.action, l.character_id AS characterId, c.name AS characterName, l.content_id AS contentId, l.detail
-     FROM admin_log l LEFT JOIN characters c ON c.character_id = l.character_id WHERE l.id < ?2 ORDER BY l.id DESC LIMIT ?1`,
+    `SELECT l.id, l.at, l.action, l.character_id AS characterId, c.name AS characterName, l.content_id AS contentId, l.detail, l.by_id AS byId, b.name AS byName
+     FROM admin_log l LEFT JOIN characters c ON c.character_id = l.character_id LEFT JOIN characters b ON b.character_id = l.by_id WHERE l.id < ?2 ORDER BY l.id DESC LIMIT ?1`,
   ).bind(limit + 1, before).all<{ id: number }>();
   const page = rows.results.slice(0, limit);
   return c.json({ log: page, nextBefore: rows.results.length > limit ? page[page.length - 1].id : null });

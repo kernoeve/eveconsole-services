@@ -1,16 +1,22 @@
-// The calls the EVE Console app makes on eveconsole.com. README.md describes them.
+// The calls the EVE Console app makes, on eveconsole.com or on a server of somebody's own. README.md
+// describes them.
 //
 // Two addresses, one Worker. api.* takes the app's calls and img.* only ever serves stored images,
-// so nothing uploaded shares an address with anything that matters.
+// so nothing uploaded shares an address with anything that matters. A server with one address to its
+// name serves both from it, told apart by the path.
 
 import { Hono, type Context } from "hono";
 import { admin } from "./admin";
+import { AffiliationUnknown, openToAll, standing, standingOf } from "./access";
 import { checkToken, requireKey, signIn } from "./auth";
 import { community } from "./community";
+import { sha256Hex } from "./crypto";
 import { endBans, purgeRemoved } from "./content";
 import { usage } from "./db";
-import { limits, type AppEnv, type Bindings } from "./env";
+import { limits, PROTOCOL, type AppEnv, type Bindings } from "./env";
 import { fail, readCapped, readJson, secondsToNextUtcDay } from "./http";
+import { folders } from "./folders";
+import { groups } from "./groups";
 import { inspectImage } from "./image-format";
 import { deleteImages, fetchImage, imageUrl, listImages, purgeExpired, storeImage, type StoredImage } from "./images";
 import { presenceSeconds, seen } from "./presence";
@@ -29,7 +35,7 @@ app.use("*", async (c, next) => {
   if (new URL(c.req.url).hostname !== c.env.IMAGE_HOST) return next();
 
   const match = /^\/([0-9a-f]{32})\.(png|jpg)$/.exec(new URL(c.req.url).pathname);
-  if (!match || (c.req.method !== "GET" && c.req.method !== "HEAD")) return c.notFound();
+  if (!match || (c.req.method !== "GET" && c.req.method !== "HEAD")) return c.env.API_HOST === c.env.IMAGE_HOST ? next() : c.notFound();
 
   const object = await fetchImage(c.env.IMAGES, match[1]);
   const type = object?.httpMetadata?.contentType;
@@ -54,6 +60,17 @@ app.use("*", async (c, next) => {
 
 app.get("/", (c) => c.json({ service: "eveconsole-services", version: c.env.SERVICE_VERSION }));
 
+/** What the app needs to know before anybody has signed in. ⚠️ Anyone can ask: who the members are is
+ *  not said, only that there is a list. */
+app.get("/v1/server", (c) => c.json({
+  name: c.env.SERVER_NAME ?? c.env.API_HOST,
+  version: c.env.SERVICE_VERSION,
+  protocol: PROTOCOL,
+  // An EVE token belongs to the application that asked for it, so each server has its own.
+  eveClientId: c.env.EVE_CLIENT_ID,
+  open: openToAll(c.env),
+}));
+
 app.post("/v1/auth/eve", async (c) => {
   const body = await c.req.json<{ accessToken?: unknown }>().catch(() => null);
   if (typeof body?.accessToken !== "string" || body.accessToken.length > 16_384)
@@ -68,6 +85,10 @@ app.post("/v1/auth/eve", async (c) => {
   if (who === "has_scopes") return fail(c, 400, "token_has_scopes", "Sign-in needs a token with no scopes.");
   if (who === "invalid") return fail(c, 401, "invalid_token", "This EVE token could not be verified.");
 
+  // Before anything is kept about them.
+  if (!openToAll(c.env) && !(await standing(c.env, who.characterId)).member)
+    return fail(c, 403, "not_member", "This character is not on this server's list.");
+
   const result = await signIn(c.env.DB, who);
   if (result === "banned") return fail(c, 403, "banned", "This character may not use this service.");
 
@@ -79,15 +100,18 @@ app.post("/v1/auth/eve", async (c) => {
   });
 });
 
-app.post("/v1/auth/sign-out", requireKey, async (c) => {
-  await c.env.DB.prepare(`DELETE FROM api_keys WHERE key_hash = ?1`).bind(c.get("caller").keyHash).run();
-  return c.json({ signedOut: true });
+// ⚠️ Not behind requireKey: somebody who is no longer a member must still be able to end their key.
+app.post("/v1/auth/sign-out", async (c) => {
+  const key = (c.req.header("Authorization") ?? "").replace(/^Bearer /, "").trim();
+  const ended = await c.env.DB.prepare(`DELETE FROM api_keys WHERE key_hash = ?1`).bind(await sha256Hex(key)).run();
+  return ended.meta.changes > 0 ? c.json({ signedOut: true }) : fail(c, 401, "not_signed_in", "This key is not valid.");
 });
 
 app.get("/v1/me", requireKey, async (c) => {
   const caller = c.get("caller");
   return c.json({
     character: { id: caller.characterId, name: caller.characterName },
+    admin: (await standingOf(c)).admin,
     limits: limits(c.env),
     usage: await usage(c.env.DB, caller.characterId),
   });
@@ -151,6 +175,8 @@ app.post("/v1/images/delete", requireKey, async (c) => {
 });
 
 app.route("/v1/admin", admin);
+app.route("/v1/groups", groups);
+app.route("/v1/folders", folders);
 
 // ── Presence: the app saying it is running ───────────────────────────────────
 
@@ -165,6 +191,7 @@ app.post("/v1/presence", requireKey, async (c) => {
 app.route("/v1", community);
 
 app.onError((err, c) => {
+  if (err instanceof AffiliationUnknown) return fail(c, 502, "eve_unavailable", "EVE could not say which corporation this character is in. Try again shortly.");
   console.error(err);
   return c.json({ error: "server_error", message: "Something went wrong on the site." }, 500);
 });

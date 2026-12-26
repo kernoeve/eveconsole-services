@@ -6,8 +6,13 @@ export const SUBJECT_KINDS = ["type", "system", "constellation", "region", "stat
 export type SubjectKind = typeof SUBJECT_KINDS[number];
 export interface Subject { kind: SubjectKind; id: number }
 
-export const DOCUMENT_TYPES = ["article", "fit", "layout"] as const;
+/** A link is an article on another site: its address and what it is about. The page itself is never
+ *  fetched, by this server or for it. */
+export const DOCUMENT_TYPES = ["article", "fit", "layout", "link"] as const;
 export type DocumentType = typeof DOCUMENT_TYPES[number];
+
+/** What can be put in a folder, and so browsed. */
+export const BROWSABLE: readonly string[] = ["article", "link"];
 
 // ⚠️ EVE's id ranges. A player's structure has an id far above these, and is refused on purpose:
 // a comment on one would tell every reader that it exists.
@@ -92,11 +97,26 @@ export function documentTitle(value: unknown): string | Refusal {
   return title;
 }
 
+/** Where a page on another site is. ⚠️ A name of its own on the web, never a number or a machine on
+ *  the reader's network: the app opens this for whoever clicks it. */
+export function pageAddress(value: unknown): string | Refusal {
+  const bad = { error: "bad_address", message: "Send url: the address of a page on the web, starting with https:// or http://." };
+  const typed = typeof value === "string" ? clean(value) : "";
+  if (typed.length === 0 || typed.length > 2000 || /\s/.test(typed)) return bad;
+  let url: URL;
+  try { url = new URL(typed); } catch { return bad; }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return bad;
+  if (url.username || url.password || url.port) return bad;
+  if (!/^([a-z0-9-]+\.)+(?!local$|internal$|lan$|home$|localhost$)([a-z]{2,}|xn--[a-z0-9-]+)$/.test(url.hostname)) return bad;
+  return url.href;
+}
+
 export function documentBody(type: DocumentType, value: unknown, cap: Limits, imageHost: string): string | Refusal {
   if (typeof value !== "string") return { error: "bad_request", message: "Send the text as body." };
   const body = clean(value);
-  if (body.length === 0) return { error: "empty", message: "There is nothing in it." };
-  const most = type === "fit" ? cap.maxFitLength : type === "layout" ? cap.maxLayoutLength : cap.maxArticleLength;
+  // What a link is about is its title's job; more is welcome, not needed.
+  if (body.length === 0 && type !== "link") return { error: "empty", message: "There is nothing in it." };
+  const most = type === "fit" ? cap.maxFitLength : type === "layout" ? cap.maxLayoutLength : type === "link" ? cap.maxCommentLength : cap.maxArticleLength;
   if (body.length > most) return { error: "too_long", message: `This can be at most ${most} characters.` };
 
   if (type === "fit" && !/^\[[^\],\n]+,[^\]\n]*\]/.test(body))
