@@ -116,12 +116,13 @@ const shownChannel = (ch: ChannelRow, reader: number, who: Standing, counts: Cou
   rules: who.admin ? rulesOf(ch) : null,
 });
 
-interface DirectRow extends ChannelRow { peer: number; name_of: string; blocked: number }
+interface DirectRow extends ChannelRow { peer: number; name_of: string; blocked: number; last_body: string | null }
 const DIRECTS = `SELECT h.*, p.character_id AS peer, p.name AS name_of,
-    EXISTS (SELECT 1 FROM chat_blocks b WHERE b.character_id = ?1 AND b.blocked_id = p.character_id) AS blocked
+    EXISTS (SELECT 1 FROM chat_blocks b WHERE b.character_id = ?1 AND b.blocked_id = p.character_id) AS blocked,
+    (SELECT substr(m.body, 1, 200) FROM chat_messages m WHERE m.channel_id = h.id AND m.shown = 1 AND m.removed_at IS NULL ORDER BY m.id DESC LIMIT 1) AS last_body
   FROM chat_channels h JOIN characters p ON p.character_id = CASE h.low_id WHEN ?1 THEN h.high_id ELSE h.low_id END
   WHERE h.kind = 'direct' AND (h.low_id = ?1 OR h.high_id = ?1)`;
-const shownDirect = (d: DirectRow, counts: Counts) => ({ id: d.id, with: { id: d.peer, name: d.name_of }, blocked: d.blocked === 1, ...counts });
+const shownDirect = (d: DirectRow, counts: Counts) => ({ id: d.id, with: { id: d.peer, name: d.name_of }, blocked: d.blocked === 1, lastBody: d.last_body ?? "", ...counts });
 
 const shownSettings = (env: Bindings, s: Settings) => ({ enabled: s.enabled, directs: s.directs, showOnline: showsOnline(env, s), keepDays: s.keepDays });
 

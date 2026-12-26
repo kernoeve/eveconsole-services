@@ -244,7 +244,7 @@ It needs a Cloudflare account; the free plan is enough for a corporation. R2 ask
    - ⚠️ **remove `SIGN_IN`**, so that only members may sign in
    - add `ADMIN_CHARACTERS` with your character's id
 2. `npm ci`, then `npx wrangler d1 create eveconsole-services`, and put the id in `database_id`.
-3. `npx wrangler r2 bucket create eveconsole-images`, then `npx wrangler r2 bucket lifecycle add eveconsole-images expire-all --expire-days 366` as a backstop behind the daily job. Bucket names are per account, so change them here and in `wrangler.jsonc` if one is taken.
+3. `npx wrangler r2 bucket create eveconsole-images`, then `npx wrangler r2 bucket lifecycle add eveconsole-images expire-images i/ --expire-days 366` as a backstop behind the daily job. ⚠️ With `i/`: pictures in chat are kept in the same bucket for as long as chat keeps its messages, and a rule without it deletes those too. A server from before 0.5.0 has such a rule: `npx wrangler r2 bucket lifecycle remove eveconsole-images --name expire-all`, then the line above. Bucket names are per account, so change them here and in `wrangler.jsonc` if one is taken.
 4. `npm run deploy`. It applies the [migrations](migrations) and then deploys.
 
 `npx wrangler secret put ADMIN_TOKEN` is only for a tool that makes the admin calls without a character. Leave it out and there is no such token.

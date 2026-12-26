@@ -223,7 +223,7 @@ describe("direct messages", () => {
     expect((await direct(bob, 41090)).id).toBe(d.id);
     expect((await state(bob)).directs).toEqual([]);   // Nothing said yet.
     const m = await said(ann, d, "psst");
-    expect((await state(bob)).directs).toMatchObject([{ id: d.id, unread: 1, with: { id: 41090 } }]);
+    expect((await state(bob)).directs).toMatchObject([{ id: d.id, unread: 1, with: { id: 41090 }, lastBody: expect.stringMatching(/./) as unknown }]);
     expect((await state(boss)).directs).toEqual([]);
     expect(await refusal(chat(boss, "GET", `channels/${d.id}/messages`))).toEqual([404, "not_found"]);
     expect(await refusal(chat(boss, "DELETE", `messages/${m.id}`))).toEqual([404, "not_found"]);

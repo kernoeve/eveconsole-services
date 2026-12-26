@@ -1204,11 +1204,12 @@ components:
         slowSeconds: { type: integer }
     ChatDirect:
       type: object
-      required: [id, with, blocked, readId, lastId, lastAt, unread, mentions]
+      required: [id, with, blocked, lastBody, readId, lastId, lastAt, unread, mentions]
       properties:
         id: { type: string }
         with: { $ref: "#/components/schemas/Character" }
         blocked: { type: boolean }
+        lastBody: { type: string, description: "The start of the last message, empty when it was only a picture" }
         readId: { type: integer, description: "The last message the caller has read" }
         lastId: { type: integer }
         lastAt: { type: [string, "null"] }
@@ -1356,11 +1357,20 @@ components:
         channelId: { type: [string, "null"], description: "null is the whole server" }
         minutes: { type: [integer, "null"], description: "null is for good, and 0 lifts it" }
         reason: { type: string }
+    ChatMuted:
+      type: object
+      required: [character, channelId, until, reason]
+      properties:
+        character: { $ref: "#/components/schemas/Character" }
+        channelId: { type: [string, "null"] }
+        until: { type: [string, "null"] }
+        reason: { type: string }
+      additionalProperties: false
     ChatMutes:
       type: object
       required: [mutes]
       properties:
-        mutes: { type: array, items: { type: object, required: [character, channelId, until, reason], properties: { character: { $ref: "#/components/schemas/Character" }, channelId: { type: [string, "null"] }, until: { type: [string, "null"] }, reason: { type: string } }, additionalProperties: false } }
+        mutes: { type: array, items: { $ref: "#/components/schemas/ChatMuted" } }
       additionalProperties: false
     ChatSeenMessage:
       type: object
@@ -1372,6 +1382,13 @@ components:
         images: { type: array, items: { $ref: "#/components/schemas/ChatImage" } }
         createdAt: { type: string }
       additionalProperties: false
+    ChatVersion:
+      type: object
+      required: [body, replacedAt]
+      properties:
+        body: { type: string }
+        replacedAt: { type: string }
+      additionalProperties: false
     ChatSeen:
       type: object
       required: [direct, channel, message, earlier, before]
@@ -1380,8 +1397,17 @@ components:
         direct: { type: boolean, description: "A direct message" }
         channel: { type: string }
         message: { $ref: "#/components/schemas/ChatSeenMessage" }
-        earlier: { type: array, items: { type: object, required: [body, replacedAt], properties: { body: { type: string }, replacedAt: { type: string } }, additionalProperties: false } }
+        earlier: { type: array, items: { $ref: "#/components/schemas/ChatVersion" } }
         before: { type: array, items: { $ref: "#/components/schemas/ChatSeenMessage" } }
+      additionalProperties: false
+    ChatReport:
+      type: object
+      required: [reporter, reason, note, createdAt]
+      properties:
+        reporter: { $ref: "#/components/schemas/Character" }
+        reason: { type: string }
+        note: { type: string }
+        createdAt: { type: string }
       additionalProperties: false
     ChatReported:
       type: object
@@ -1390,7 +1416,7 @@ components:
         messageId: { type: integer }
         seen: { $ref: "#/components/schemas/ChatSeen" }
         removed: { type: boolean }
-        reports: { type: array, items: { type: object, required: [reporter, reason, note, createdAt], properties: { reporter: { $ref: "#/components/schemas/Character" }, reason: { type: string }, note: { type: string }, createdAt: { type: string } }, additionalProperties: false } }
+        reports: { type: array, items: { $ref: "#/components/schemas/ChatReport" } }
       additionalProperties: false
     ChatReports:
       type: object
