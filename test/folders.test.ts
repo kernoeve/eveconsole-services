@@ -1,6 +1,7 @@
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { env } from "cloudflare:test";
 import { ADMIN, affiliations, API, ASKED, bearer, call, CALLED, claimsFor, DESCRIBED, jwt, signedIn } from "./helpers";
+import { purgeIcons } from "../src/link-icons";
 
 const MEMBERS_ONLY = { SIGN_IN: undefined };
 const refusal = async (r: Response) => [r.status, (await r.json<any>()).error];
@@ -283,6 +284,48 @@ describe("articles on other sites", () => {
   });
 });
 
+describe("the icons of the sites links go to", () => {
+  const png = (side: number, extra = 0) => {
+    const chunk = (name: string, data: number[]) => [0, 0, data.length >> 8, data.length & 255, ...[...name].map((ch) => ch.charCodeAt(0)), ...data, 0, 0, 0, 0];
+    return btoa(String.fromCharCode(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      ...chunk("IHDR", [0, 0, 0, side, 0, 0, 0, side, 8, 6, 0, 0, 0]), ...chunk("IDAT", Array(1 + extra).fill(7)), ...chunk("IEND", [])));
+  };
+  const link = (url: string) => ({ type: "link", title: "Guide", body: "", url });
+  const list = async (key: string) => (await send(key, "GET", "documents?author=me")).json<any>();
+
+  it("are listed with their links, one site's once, and go with the address", async () => {
+    const key = await signedIn(21401), other = await signedIn(21402);
+    const ids: string[] = [];
+    for (const page of ["a", "b", "c"]) ids.push((await (await send(key, "POST", "documents", link(`https://videos.example.com/${page}`))).json<any>()).id);
+    expect((await list(key)).icons).toEqual({});
+    for (const id of ids.slice(0, 2)) expect((await (await send(key, "PUT", `documents/${id}/icon`, { icon: png(32) })).json<any>()).version).toBe(1);
+
+    const listed = await list(key);
+    const iconOf = (id: string) => listed.documents.find((d: any) => d.id === id).icon;
+    expect(iconOf(ids[0])).toBe(iconOf(ids[1]));
+    expect(iconOf(ids[2])).toBeNull();
+    expect(listed.icons).toEqual({ [iconOf(ids[0])]: png(32) });
+
+    // The same page with other words keeps it; another page does not, and neither does null.
+    expect((await (await send(key, "PUT", `documents/${ids[0]}`, { ...link("https://videos.example.com/a"), title: "Again", version: 1 })).json<any>()).icon).toBe(iconOf(ids[0]));
+    expect((await (await send(key, "PUT", `documents/${ids[0]}`, { ...link("https://else.example.com/a"), version: 2 })).json<any>()).icon).toBeNull();
+    expect((await (await send(key, "PUT", `documents/${ids[1]}/icon`, { icon: null })).json<any>()).icon).toBeNull();
+    expect(await refusal(await send(other, "PUT", `documents/${ids[1]}/icon`, { icon: png(32) }))).toEqual([404, "not_found"]);
+
+    await purgeIcons(env.DB);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM link_icons").first<{ n: number }>())!.n).toBe(0);
+  });
+
+  it("are small PNGs of links, and nothing else", async () => {
+    const key = await signedIn(21403);
+    const { id } = await (await send(key, "POST", "documents", link("https://videos.example.com/x"))).json<any>();
+    for (const icon of [undefined, "", 7, "not base64!", btoa("<svg onload=alert(1)>"), png(65), png(32, 9000), "A".repeat(17_000)])
+      expect([typeof icon, ...await refusal(await send(key, "PUT", `documents/${id}/icon`, { icon }))]).toEqual([typeof icon, 400, "bad_icon"]);
+    const words = await (await send(key, "POST", "documents", article({}))).json<any>();
+    expect(await refusal(await send(key, "PUT", `documents/${words.id}/icon`, { icon: png(32) }))).toEqual([404, "not_found"]);
+  });
+});
+
 describe("one address for everything", () => {
   it("answers calls as well as pictures where the two share a name", async () => {
     const settings = { IMAGE_HOST: "api.test" };
@@ -292,6 +335,6 @@ describe("one address for everything", () => {
 });
 
 afterAll(() => {
-  const here = DESCRIBED.filter((d) => /\/v1\/(server|folders|groups)|\/folder$/.test(d));
+  const here = DESCRIBED.filter((d) => /\/v1\/(server|folders|groups)|\/(folder|icon)$/.test(d));
   expect(here.filter((d) => !CALLED.has(d)), "calls in openapi.yaml no test makes").toEqual([]);
 });

@@ -22,6 +22,7 @@ export interface ContentRow {
   subjects: string;
   folder_id: string | null;
   url: string | null;
+  icon: string | null;
   edited_by: number | null;
   edited_name: string | null;
   version: number;
@@ -32,7 +33,7 @@ export interface ContentRow {
   removed_reason: string | null;
 }
 
-const COLUMNS = `t.id, t.type, t.character_id, c.name, t.title, t.body, t.tags, t.subjects, t.folder_id, t.url,
+const COLUMNS = `t.id, t.type, t.character_id, c.name, t.title, t.body, t.tags, t.subjects, t.folder_id, t.url, t.icon,
   t.edited_by, e.name AS edited_name, t.version, t.created_at, t.updated_at,
   t.removed_at, t.removed_by, t.removed_reason`;
 const WHO = `JOIN characters c ON c.character_id = t.character_id LEFT JOIN characters e ON e.character_id = t.edited_by`;
@@ -60,6 +61,7 @@ export const shownListed = (r: ContentRow, reader: number, mayEdit: MayEdit) => 
   title: r.title,
   excerpt: r.type === "article" || r.type === "link" ? r.body.slice(0, 300) : "",
   url: r.url,
+  icon: r.icon,
   folderId: r.folder_id,
   tags: JSON.parse(r.tags) as string[],
   subjects: JSON.parse(r.subjects) as Subject[],
@@ -124,7 +126,8 @@ export async function editContent(
                 SELECT id, version, title, body, ?3, url, edited_by FROM content WHERE id = ?1 AND version = ?2 AND removed_at IS NULL`)
       .bind(was.id, was.version, now),
     db.prepare(`UPDATE content SET title = ?3, body = ?4, tags = ?5, subjects = ?6, version = version + 1, updated_at = ?7,
-                  url = ?8, folder_id = ?9, edited_by = ?10
+                  url = ?8, folder_id = ?9, edited_by = ?10,
+                  icon = CASE WHEN url IS ?8 THEN icon END  -- Another address is another site's page.
                 WHERE id = ?1 AND version = ?2 AND removed_at IS NULL`)
       .bind(was.id, was.version, next.title, next.body, JSON.stringify(next.tags), JSON.stringify(next.subjects), now,
         next.url === undefined ? was.url : next.url, next.folderId === undefined ? was.folder_id : next.folderId, by),

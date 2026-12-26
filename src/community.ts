@@ -12,6 +12,7 @@ import { countToday } from "./db";
 import { limits, type AppEnv } from "./env";
 import { Tree } from "./folders";
 import { fail, pageSize, readJson, secondsToNextUtcDay } from "./http";
+import { iconsOf, linkIcon, setLinkIcon } from "./link-icons";
 import { addReport, REPORT_REASONS, type ReportReason } from "./reports";
 import {
   BROWSABLE, clean, commentBody, DOCUMENT_TYPES, documentBody, documentTitle, pageAddress, parseSubject, refused, SUBJECT_KINDS,
@@ -150,8 +151,8 @@ community.get("/documents", async (c) => {
     types: type ? [type] : [...DOCUMENT_TYPES], folderId, browsable: c.req.query("browsable") === "true",
     subject, authorId, tag: c.req.query("tag"), text: c.req.query("q")?.slice(0, 100),
   }, pageSize(c.req.query("limit"), 50, 100), c.req.query("cursor"));
-  const mayEdit = await editor(c, page.rows);
-  return c.json({ documents: page.rows.map((r) => shownListed(r, caller.characterId, mayEdit)), nextCursor: page.nextCursor });
+  const [mayEdit, icons] = await Promise.all([editor(c, page.rows), iconsOf(c.env.DB, page.rows)]);
+  return c.json({ documents: page.rows.map((r) => shownListed(r, caller.characterId, mayEdit)), nextCursor: page.nextCursor, icons });
 });
 
 community.get("/documents/:id", async (c) => {
@@ -226,6 +227,21 @@ community.put("/documents/:id/folder", async (c) => {
   const folderId = await folderFor(c, row.type, sent.folderId, row.folder_id);
   if (kept(folderId)) return fail(c, folderId.status, folderId.error, folderId.message);
   await moveContent(c.env.DB, id, folderId);
+  return c.json(await shownOne(c, (await liveContent(c.env.DB, id))!));
+});
+
+/** Sets the picture a link is listed with, or with null takes it away. Its words and version stay. */
+community.put("/documents/:id/icon", async (c) => {
+  const cap = limits(c.env);
+  const id = c.req.param("id");
+  const row = ID.test(id) ? await liveContent(c.env.DB, id) : null;
+  if (!row || row.type !== "link" || !(await editor(c, [row]))(row)) return notFound(c);
+  const sent = await readJson(c, 20_000);
+  const icon = sent?.icon === null ? null : linkIcon(sent?.icon);
+  if (icon === null && sent?.icon !== null) return fail(c, 400, "bad_icon", "Send icon: a PNG of at most 64 by 64 and 8,000 bytes, in base64, or null for none.");
+  if (!await countToday(c.env.DB, c.get("caller").characterId, "edit", cap.maxEditsPerDay))
+    return overLimit(c, `At most ${cap.maxEditsPerDay} edits a day.`);
+  await setLinkIcon(c.env.DB, id, icon);
   return c.json(await shownOne(c, (await liveContent(c.env.DB, id))!));
 });
 

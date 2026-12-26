@@ -49,7 +49,7 @@ Articles, and links to articles on other sites, can be put in a tree of folders 
 
 ## Links
 
-A link is an article on another site: its address, a title and a few words. The page is never fetched or copied; its own site serves it to whoever opens it. The address must be a page on the web, not a number or a machine on a network.
+A link is an article on another site: its address, a title and a few words. The page is never fetched or copied; its own site serves it to whoever opens it. A link can carry the site's icon, which the app reads from the site and sends with it. The address must be a page on the web, not a number or a machine on a network.
 
 ## Calls
 
@@ -71,6 +71,7 @@ A link is an article on another site: its address, a title and a few words. The 
 | `GET /v1/documents?type=&subject=&author=&tag=&q=&folder=&browsable=` | Shared articles, fits, layouts and links, without their text |
 | `GET`, `PUT`, `DELETE /v1/documents/{id}`, `POST /v1/documents` | One document with its text, and the character's own |
 | `PUT /v1/documents/{id}/folder` `{"folderId": "…"}` | Moves it, or takes it out of the folders with `null`. Its author or an admin |
+| `PUT /v1/documents/{id}/icon` `{"icon": "…"}` | Sets the small PNG a link is listed with, in base64, or takes it away with `null` |
 | `GET /v1/folders` | The whole tree, and what the caller may do in each |
 | `POST /v1/folders`, `PUT` and `DELETE /v1/folders/{id}` | Makes, changes and deletes a folder. Admins |
 | `GET`, `POST /v1/groups`, `PUT` and `DELETE /v1/groups/{id}` | The lists of who may sign in, who runs it, and who may add to a folder. Admins |
@@ -85,7 +86,7 @@ A refusal answers `{"error": "<code>", "message": "…"}`:
 
 | Status | Code | Meaning |
 |---|---|---|
-| 400 | `bad_request`, `bad_expiry`, `token_has_scopes`, `bad_subject`, `empty`, `too_long`, `too_many_links`, `no_title`, `bad_tags`, `not_a_fit`, `not_a_layout`, `outside_picture`, `own_content`, `bad_folder`, `bad_address` | The request is wrong |
+| 400 | `bad_request`, `bad_expiry`, `token_has_scopes`, `bad_subject`, `empty`, `too_long`, `too_many_links`, `no_title`, `bad_tags`, `not_a_fit`, `not_a_layout`, `outside_picture`, `own_content`, `bad_folder`, `bad_address`, `bad_icon` | The request is wrong |
 | 401 | `not_signed_in`, `invalid_token` | Sign in, or sign in again |
 | 403 | `banned`, `not_member` | This character may not use the service |
 | 403 | `folder_closed`, `not_admin` | This character may not do that here |
