@@ -1,6 +1,6 @@
 {
   "name": "eveconsole-services",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "private": true,
   "license": "GPL-3.0-only",
   "description": "The server behind EVE Console's online services: sign-in with an EVE character, comments, shared articles, fits and layouts, and image hosting for Slack webhooks. Run your own for a corporation or an alliance.",

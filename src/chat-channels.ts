@@ -51,8 +51,8 @@ export const mayModerate = (ch: ChannelRow, who: Standing): boolean => !isDirect
 export const mayPost = (ch: ChannelRow, me: number, who: Standing): boolean =>
   mayRead(ch, me, who) && (isDirect(ch) || mayModerate(ch, who) || allows(ch.post_rule, ch.post_groups, who));
 
-/** Who a channel's news goes to, as the live end is told it. */
-export const hearers = (ch: ChannelRow) => (isDirect(ch) ? { characters: [ch.low_id!, ch.high_id!] } : { channel: ch.id });
+/** Who a channel's news goes to, as the live end is told it. ⚠️ Each once: both ends of a conversation with oneself are the same. */
+export const hearers = (ch: ChannelRow) => (isDirect(ch) ? { characters: [...new Set([ch.low_id!, ch.high_id!])] } : { channel: ch.id });
 
 /** A channel's own settings, as its admins change them. */
 export const rulesOf = (ch: ChannelRow) => ({
