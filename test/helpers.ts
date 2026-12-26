@@ -91,7 +91,8 @@ export async function meetsSpec(url: URL, method: string, answer: Response): Pro
   let given = call.responses[String(answer.status)];
   if (!given) throw new Error(`${method} ${found.path} answered ${answer.status}, which openapi.yaml does not list`);
   if (given.$ref) given = spec.components.responses[given.$ref.split("/").pop()];
-  const schema = given.content["application/json"].schema;
+  const schema = given.content["application/json"]?.schema;
+  if (!schema) { CALLED.add(`${method} ${found.path}`); return; }   // A picture.
 
   const check = new Validator({ components: spec.components, ...schema }, "2020-12", false).validate(await answer.json());
   if (!check.valid)

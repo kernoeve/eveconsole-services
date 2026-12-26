@@ -4,6 +4,8 @@
 import { Hono, type Context } from "hono";
 import { standingOf } from "./access";
 import { requireKey } from "./auth";
+import { tellChanged } from "./chat-hub";
+import { forgetAllOf } from "./chat-messages";
 import {
   addContent, commentsOn, countsFor, editContent, listContent, liveContent, moveContent, removeAllOf, removeContent,
   shownComment, shownDocument, shownListed, subjectCounts, type ContentRow, type ContentType, type MayEdit,
@@ -263,8 +265,12 @@ community.delete("/documents/:id", async (c) => {
 // ── Everything of mine, and reports ──────────────────────────────────────────
 
 community.delete("/content/mine", async (c) => {
-  await removeReactionsOf(c.env.DB, c.get("caller").characterId);
-  return c.json({ removed: await removeAllOf(c.env.DB, c.get("caller").characterId, "author") });
+  const me = c.get("caller").characterId;
+  await removeReactionsOf(c.env.DB, me);
+  const removed = await removeAllOf(c.env.DB, me, "author"), said = await forgetAllOf(c.env.DB, c.env.IMAGES, me);
+  // ⚠️ Everybody connected asks again after this, so not as often as somebody likes: the rest find out within the hour.
+  if (said > 0 && await countToday(c.env.DB, me, "chat-forget", 5)) await tellChanged(c.env);
+  return c.json({ removed: removed + said });
 });
 
 /** Puts one emoji to a comment or a document, or takes the caller's own back. */

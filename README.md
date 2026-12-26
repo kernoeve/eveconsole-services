@@ -1,10 +1,10 @@
 # EVE Console services
 
-The server behind the online services in [EVE Console](https://github.com/kernoeve/EveConsole): signing in with an EVE character, comments on items and places, shared articles, fits and layouts, articles in folders to browse, and hosting images so a Slack incoming webhook can show them.
+The server behind the online services in [EVE Console](https://github.com/kernoeve/EveConsole): signing in with an EVE character, comments on items and places, shared articles, fits and layouts, articles in folders to browse, chat, and hosting images so a Slack incoming webhook can show them.
 
 eveconsole.com runs one that is open to everyone. A corporation or an alliance can run its own, for its members only, and nothing on it goes through eveconsole.com. See [Running your own](#running-your-own).
 
-There is no website here: EVE Console is what shows it all. It is a Cloudflare Worker with D1 for the records and R2 for the images, and also runs [in a container](#in-a-container) on any computer, with a SQLite file and a folder in their place.
+There is no website here: EVE Console is what shows it all. It is a Cloudflare Worker with D1 for the records, R2 for the images and a Durable Object for live chat, and also runs [in a container](#in-a-container) on any computer, with a SQLite file and a folder in their place.
 
 | eveconsole.com's address | What it does |
 |---|---|
@@ -77,7 +77,15 @@ A link is an article on another site: its address, a title and a few words. The 
 | `GET`, `POST /v1/groups`, `PUT` and `DELETE /v1/groups/{id}` | The lists of who may sign in, who runs it, and who may add to a folder. Admins |
 | `PUT /v1/content/{id}/reactions` `{"emoji": "👍", "on": true}` | Puts an emoji to a comment or a document, or takes the character's own back. Answers `reactions` |
 | `POST /v1/content/{id}/report` | Puts somebody else's comment or document in the review queue |
-| `DELETE /v1/content/mine` | Removes everything the character has posted |
+| `GET /v1/chat`, `/v1/chat/changes`, `/v1/chat/socket`, `/v1/chat/threads`, `/v1/chat/people` | See [Chat](#chat) |
+| `GET`, `POST /v1/chat/channels/{id}/messages`, `PUT …/read`, `POST …/typing` | A channel's messages, or a direct conversation's |
+| `PUT`, `DELETE /v1/chat/messages/{id}`, `PUT …/reactions`, `PUT …/read`, `POST …/report` | One message |
+| `POST /v1/chat/directs`, `GET /v1/chat/blocks`, `PUT /v1/chat/blocks/{id}` | Direct messages, and whom to take none from |
+| `POST /v1/chat/images`, `GET /v1/chat/images/{id}` | Pictures in messages |
+| `GET`, `PUT /v1/chat/mutes` | Who may not post. Moderators and admins |
+| `PUT /v1/chat/settings`, `POST /v1/chat/channels`, `PUT` and `DELETE /v1/chat/channels/{id}` | Chat's settings and its channels. Admins |
+| `GET /v1/chat/reports`, `POST /v1/chat/reports/{id}`, `GET …/images/{image}` | What has been reported in chat. Admins |
+| `DELETE /v1/content/mine` | Removes every comment and document the character has posted |
 
 An image's fields are `id`, `url`, `type`, `size`, `width`, `height`, `createdAt` and `expiresAt`.
 
@@ -87,10 +95,11 @@ A refusal answers `{"error": "<code>", "message": "…"}`:
 
 | Status | Code | Meaning |
 |---|---|---|
-| 400 | `bad_request`, `bad_expiry`, `token_has_scopes`, `bad_subject`, `empty`, `too_long`, `too_many_links`, `no_title`, `bad_tags`, `not_a_fit`, `not_a_layout`, `outside_picture`, `own_content`, `bad_folder`, `bad_address`, `bad_icon`, `bad_reaction`, `too_many_reactions` | The request is wrong |
+| 400 | `bad_request`, `bad_expiry`, `token_has_scopes`, `bad_subject`, `empty`, `too_long`, `too_many_links`, `no_title`, `bad_tags`, `not_a_fit`, `not_a_layout`, `outside_picture`, `own_content`, `bad_folder`, `bad_address`, `bad_icon`, `bad_reaction`, `too_many_reactions`, `bad_image` | The request is wrong |
 | 401 | `not_signed_in`, `invalid_token` | Sign in, or sign in again |
 | 403 | `banned`, `not_member` | This character may not use the service |
-| 403 | `folder_closed`, `not_admin` | This character may not do that here |
+| 403 | `folder_closed`, `not_admin`, `not_moderator`, `read_only`, `muted`, `blocked`, `you_blocked` | This character may not do that here |
+| 403 | `chat_off`, `directs_off` | An admin has turned that off |
 | 404 | `not_found` | Not there, removed, or not this character's to change |
 | 409 | `storage_limit` | Delete some images first. Carries `limits` and `usage` |
 | 409 | `changed` | Edited somewhere else since it was read |
@@ -98,6 +107,7 @@ A refusal answers `{"error": "<code>", "message": "…"}`:
 | 413 | `image_too_large` | Over the size limit |
 | 415 | `not_an_image` | Not a real PNG or JPEG |
 | 429 | `daily_limit` | Over one of the day's limits, with `Retry-After`. Deleting does not give any back |
+| 429 | `too_fast`, `slow_mode` | Too many messages in a short time, with `Retry-After` |
 | 502 | `eve_unavailable` | EVE's keys, or who a character flies for, could not be read. Try again |
 
 ## Limits
@@ -129,6 +139,39 @@ On a server open to everyone, any EVE character may sign in, and characters are 
 - **A report removes nothing by itself,** or a few characters could silence anyone. It waits for a decision.
 - **An article's pictures come from the image service only,** so they can be taken down, and so that opening an article tells no other site who is reading.
 - Search is by words in the title. D1 has full-text tables, but a database holding one cannot be exported.
+
+## Chat
+
+Channels, direct messages between two characters, and threads under a message. An admin can turn it off.
+
+- **Admins make the channels.** Each says who may read it and who may post: `everyone`, `groups` it names, or `admins`. A channel somebody may not read is not there for them, in any call. `modGroups` may delete others' messages and mute people in it. With `openThreads`, whoever may read may answer in threads, for announcements.
+- **A thread is one level deep.** A reply can also be shown in the channel with `alsoInChannel`.
+- **Messages are deleted by age:** after a year unless `PUT /v1/chat/settings` says another number of days, or `null` to keep them. A thread goes whole, once its last reply is old enough. What is deleted by hand is hidden at once and gone for good after 30 days, and its pictures at once when its author deletes it. ⚠️ Neither goes while a report on it is open.
+- **Direct messages** cannot be read by an admin through any call. ⚠️ They are not encrypted end to end: whoever holds the database could read them. When somebody reports one, the admins are given that message, its earlier versions and the five before it, and nothing else. Anybody can block a character. A character that is sold takes none of its direct messages along: its new owner is given only what is written from then on.
+- **Pictures** are PNG or JPEG and, unlike the [image service's](#images), have no public address: `GET /v1/chat/images/{id}` gives one only to somebody who may read the message it is in.
+- **Who is connected** is told on a server for members. ⚠️ On one open to everyone it is not, unless an admin turns it on: in EVE, who is playing is intelligence.
+- **Limits** for each character: 30 messages a minute, 2,000 a day, 100 pictures a day and 100 MB of them held at once; and in a day 500 edits, 500 reactions and 500 people named, 20 at most in one message. A channel's `slowSeconds` sets a slower pace for whoever does not moderate it.
+- **Text** is a little Markdown, drawn by the app: bold, italic, strikethrough, code, quotes, lists and links. Somebody named is `<@id>`, and `<!everyone>` calls the whole channel when a moderator writes it.
+
+### Following it live
+
+`GET /v1/chat` answers with the caller's channels and conversations, what is unread, and `seq`, which goes up with every change to any message. A WebSocket at `GET /v1/chat/socket`, with the same `Authorization` header, then says what happens:
+
+| `type` | What it is |
+|---|---|
+| `messages` | `messages` that are new or have changed: put each in the place of the one with its `id`, unless that one's `changed` is higher |
+| `changed` | Many messages have changed at once: read `/changes` |
+| `read` | The caller has read `channelId`, or its thread `threadId`, up to `readId` in another of their apps |
+| `typing` | `character` is writing in `channelId`, or in its thread `threadId` |
+| `presence` | `characterId` has connected or gone, by `online`, where that is told |
+
+Everything an app does is a call. Over the connection it says only `ping`, and hears `pong`.
+
+- **Connect again at once when it closes with 4001,** and read `GET /v1/chat` again: what the character may read has changed, or an hour has passed and it has to be asked again. 4003 means the key has ended.
+- **After any other gap,** `GET /v1/chat/changes?since=` with the last `seq` gives everything that happened to messages in between. ⚠️ Take `seq` from the last answer to that call or to `GET /v1/chat`, never from what came over the connection: that can come out of order, or not at all. `tooMany` says to read again what is on screen instead.
+- **`clientId`** is the app's own for each message. Sending the same one again answers with the message that was kept, so a lost answer never posts twice.
+
+The live part keeps nothing. On Cloudflare it is one Durable Object, asleep between messages; in a container it is part of the server.
 
 ## Presence
 
@@ -185,7 +228,7 @@ docker compose cp server:/data ./backup
 docker compose start server
 ```
 
-To use a reverse proxy or a tunnel you already have, leave Caddy out and send it to port 8080 of `ghcr.io/kernoeve/eveconsole-services`. ⚠️ That port is plain `http`, so don't open it to the internet by itself. Anything in front should also refuse a request over 10 MB.
+To use a reverse proxy or a tunnel you already have, leave Caddy out and send it to port 8080 of `ghcr.io/kernoeve/eveconsole-services`. ⚠️ That port is plain `http`, so don't open it to the internet by itself. Anything in front has to pass WebSockets on, which chat uses, and should refuse a request over 10 MB.
 
 The [limits](#limits) can be set in `.env` too, under their names in `wrangler.jsonc`. As anywhere, ⚠️ only `SIGN_IN=everyone` opens a server to every EVE character.
 
@@ -202,7 +245,7 @@ It needs a Cloudflare account; the free plan is enough for a corporation. R2 ask
    - ⚠️ **remove `SIGN_IN`**, so that only members may sign in
    - add `ADMIN_CHARACTERS` with your character's id
 2. `npm ci`, then `npx wrangler d1 create eveconsole-services`, and put the id in `database_id`.
-3. `npx wrangler r2 bucket create eveconsole-images`, then `npx wrangler r2 bucket lifecycle add eveconsole-images expire-all --expire-days 366` as a backstop behind the daily job. Bucket names are per account, so change them here and in `wrangler.jsonc` if one is taken.
+3. `npx wrangler r2 bucket create eveconsole-images`, then `npx wrangler r2 bucket lifecycle add eveconsole-images expire-images i/ --expire-days 366` as a backstop behind the daily job. ⚠️ With `i/`: pictures in chat are kept in the same bucket for as long as chat keeps its messages, and a rule without it deletes those too. A server from before 0.5.0 has such a rule: `npx wrangler r2 bucket lifecycle remove eveconsole-images --name expire-all`, then the line above. Bucket names are per account, so change them here and in `wrangler.jsonc` if one is taken.
 4. `npm run deploy`. It applies the [migrations](migrations) and then deploys.
 
 `npx wrangler secret put ADMIN_TOKEN` is only for a tool that makes the admin calls without a character. Leave it out and there is no such token.

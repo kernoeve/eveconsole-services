@@ -40,7 +40,9 @@ const manifest = {
   compatibilityDate: config.compatibility_date,
   compatibilityFlags: config.compatibility_flags ?? [],
   crons: config.triggers.crons,
-  bindings: { d1: "DB", r2: "IMAGES", vars, ask: [...OWN, "ADMIN_CHARACTERS"], secrets: ["ADMIN_TOKEN"] },
+  bindings: { d1: "DB", r2: "IMAGES", durableObjects: config.durable_objects.bindings.map((b) => ({ name: b.name, className: b.class_name })), vars, ask: [...OWN, "ADMIN_CHARACTERS"], secrets: ["ADMIN_TOKEN"] },
+  // What Cloudflare has to be told once about the classes, by tag.
+  classes: config.migrations.map((m) => ({ tag: m.tag, newSqliteClasses: m.new_sqlite_classes ?? [] })),
   migrations: readdirSync(resolve(root, "migrations")).filter((f) => f.endsWith(".sql")).sort()
     .map((name) => ({ name, sql: read(`migrations/${name}`) })),
   builtAt: new Date().toISOString(),

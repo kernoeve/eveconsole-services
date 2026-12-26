@@ -19,8 +19,8 @@ export class Files {
 
   /** Keys are the server's own, never somebody's; still, only the form it uses is a file's name. */
   #path(key) {
-    if (!/^i\/[0-9a-f]{32}$/.test(key)) throw new Error("Not the name of a picture.");
-    return join(this.#folder, key.slice(2));
+    if (!/^[ci]\/[0-9a-f]{32}$/.test(key)) throw new Error("Not the name of a picture.");
+    return join(this.#folder, key.startsWith("c/") ? `chat-${key.slice(2)}` : key.slice(2));
   }
 
   async #write(path, data) {

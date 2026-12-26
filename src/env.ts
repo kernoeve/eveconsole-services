@@ -6,6 +6,8 @@ export const PROTOCOL = 1;
 export interface Bindings {
   DB: D1Database;
   IMAGES: R2Bucket;
+  /** The live end of chat. Without it the server has no chat. */
+  HUB?: DurableObjectNamespace;
   SERVICE_VERSION: string;
   API_HOST: string;
   IMAGE_HOST: string;
@@ -33,6 +35,12 @@ export interface Bindings {
   MAX_EDITS_PER_DAY: string;
   MAX_REPORTS_PER_DAY: string;
   MAX_REACTIONS_PER_DAY: string;
+  /** Chat's own, which have a value without being set: a server's settings may be older than chat. */
+  MAX_CHAT_LENGTH?: string;
+  MAX_CHAT_PER_MINUTE?: string;
+  MAX_CHAT_PER_DAY?: string;
+  MAX_CHAT_IMAGES_PER_DAY?: string;
+  MAX_CHAT_STORED_BYTES?: string;
   PRESENCE_SECONDS: string;
 }
 
@@ -40,6 +48,8 @@ export interface Caller {
   characterId: number;
   characterName: string;
   keyHash: string;
+  /** Direct messages up to this one were to whoever had the character before. */
+  chatFrom: number;
 }
 
 export interface AppEnv {

@@ -6,6 +6,8 @@ import { join, resolve } from "node:path";
 import { unstable_readConfig } from "wrangler";
 import { Database } from "../node/sqlite.mjs";
 import { Files } from "../node/files.mjs";
+import { hubOf } from "../node/hub.mjs";
+import { ChatHub } from "../src/chat-hub";
 import { SETTINGS } from "../test/settings";
 
 const root = resolve(import.meta.dirname, "..");
@@ -17,7 +19,7 @@ DB.migrate(MIGRATIONS);
 
 export const env = {
   ...unstable_readConfig({ config: join(root, "wrangler.jsonc") }).vars, ...SETTINGS,
-  DB, IMAGES: new Files(mkdtempSync(join(tmpdir(), "eveconsole-services-test-"))),
+  DB, IMAGES: new Files(mkdtempSync(join(tmpdir(), "eveconsole-services-test-"))), HUB: hubOf(ChatHub),
 };
 
 export function createExecutionContext() {

@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { getRequestListener } from "@hono/node-server";
 import { Database } from "./sqlite.mjs";
 import { Files } from "./files.mjs";
+import { hubOf, listen } from "./hub.mjs";
 
 const DAY = 86_400_000;
 
@@ -53,7 +54,7 @@ export function settingsFrom(given, manifest) {
 }
 
 /** Starts it. Answers with its port and how to stop it. */
-export async function start({ worker, manifest, settings, folder, port = 8080, say = console.log }) {
+export async function start({ worker, ChatHub, manifest, settings, folder, port = 8080, say = console.log }) {
   mkdirSync(folder, { recursive: true });
   const db = new Database(join(folder, "server.db"));
   let applied;
@@ -65,12 +66,19 @@ export async function start({ worker, manifest, settings, folder, port = 8080, s
   }
   if (applied.length > 0) say(`Tables brought up to date: ${applied.join(", ")}`);
 
-  const env = { ...settings, DB: db, IMAGES: new Files(join(folder, "images")) };
-  const listener = getRequestListener((request) => worker.fetch(request, env, { waitUntil() {}, passThroughOnException() {} }), { hostname: settings.API_HOST });
+  const env = { ...settings, DB: db, IMAGES: new Files(join(folder, "images")), HUB: hubOf(ChatHub) };
+  const ctx = { waitUntil() {}, passThroughOnException() {} };
+  const listener = getRequestListener((request) => worker.fetch(request, env, ctx), { hostname: settings.API_HOST });
   const server = createServer((request, response) => {
     // It has one address, whatever a proxy in front calls it on the way here.
     request.headers.host = settings.API_HOST;
     return listener(request, response);
+  });
+  const hangUp = listen(server, (request) => {
+    // Headers alone: one that becomes a connection carries nothing else.
+    const headers = new Headers();
+    for (const [name, value] of Object.entries(request.headers)) if (typeof value === "string") headers.set(name, value);
+    return worker.fetch(new Request(new URL(request.url, `https://${settings.API_HOST}`), { headers }), env, ctx);
   });
   await new Promise((ready, failed) => server.once("error", failed).listen(port, ready));
 
@@ -87,6 +95,7 @@ export async function start({ worker, manifest, settings, folder, port = 8080, s
     port: server.address().port,
     async stop() {
       clearInterval(clock);
+      hangUp();
       server.closeIdleConnections();
       await new Promise((done) => server.close(done));
       db.close();
