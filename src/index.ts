@@ -73,7 +73,7 @@ app.get("/v1/server", (c) => c.json({
 }));
 
 app.post("/v1/auth/eve", async (c) => {
-  const body = await c.req.json<{ accessToken?: unknown }>().catch(() => null);
+  const body = await readJson(c, 20_000);
   if (typeof body?.accessToken !== "string" || body.accessToken.length > 16_384)
     return fail(c, 400, "bad_request", "Send the EVE access token as accessToken.");
 
@@ -166,7 +166,7 @@ app.get("/v1/images", requireKey, async (c) => {
 
 app.post("/v1/images/delete", requireKey, async (c) => {
   const caller = c.get("caller");
-  const body = await c.req.json<{ ids?: unknown }>().catch(() => null);
+  const body = await readJson(c, 10_000);
   const ids = body?.ids;
   if (!Array.isArray(ids) || ids.length === 0 || ids.length > MAX_DELETE_IDS || !ids.every((i) => typeof i === "string" && IMAGE_ID.test(i)))
     return fail(c, 400, "bad_request", `Send ids: from 1 to ${MAX_DELETE_IDS} image ids.`);

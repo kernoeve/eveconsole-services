@@ -4,7 +4,7 @@ The server behind the online services in [EVE Console](https://github.com/kernoe
 
 eveconsole.com runs one that is open to everyone. A corporation or an alliance can run its own, for its members only, and nothing on it goes through eveconsole.com. See [Running your own](#running-your-own).
 
-There is no website here: EVE Console is what shows it all. It is a Cloudflare Worker with D1 for the records and R2 for the images.
+There is no website here: EVE Console is what shows it all. It is a Cloudflare Worker with D1 for the records and R2 for the images, and also runs [in a container](#in-a-container) on any computer, with a SQLite file and a folder in their place.
 
 | eveconsole.com's address | What it does |
 |---|---|
@@ -159,19 +159,51 @@ These need `Authorization: Bearer` with the server's `ADMIN_TOKEN`, or with the 
 
 ## Running your own
 
+There are three ways, and each needs an EVE application of its own: register one at [developers.eveonline.com](https://developers.eveonline.com/applications) with **no scopes** and the callback `http://localhost:5052/callback`, which is where EVE Console listens. ⚠️ It must be this server's alone: EVE Console refuses a server that names an application another one uses.
+
+- **From EVE Console,** on your own Cloudflare account: **Settings ▸ Online Services ▸ Set Up Your Own…** does all of it, and updates it later.
+- [In a container](#in-a-container), on a computer of yours. Nothing of it is at Cloudflare.
+- [On Cloudflare by hand](#on-cloudflare-by-hand), from a copy of this repository.
+
+Whichever it is, sign in to it from EVE Console afterwards, then add your corporation or alliance to **Members**: open **Articles**, select the server and click **Groups**. Until then only the character that runs it can sign in.
+
+### In a container
+
+It needs a computer that is always on, with [Docker](https://docs.docker.com/get-docker/), and a domain that leads to it. EVE Console only talks to a server over `https`, so [docker/compose.yaml](docker/compose.yaml) runs [Caddy](https://caddyserver.com) in front of it, which gets the certificate and renews it. For that, ports 80 and 443 have to be reachable from the internet.
+
+1. Put `docker/compose.yaml` and `docker/settings.env.example` in a folder, and name the second one `.env`.
+2. Fill in `.env`: `SERVER_HOST` (the domain), `SERVER_NAME`, `EVE_CLIENT_ID` and `ADMIN_CHARACTERS` (your character's id). If something is missing or wrong, `docker compose logs server` says what.
+3. `docker compose up -d`
+
+To update: `docker compose pull && docker compose up -d`. It brings its tables up to date when it starts. ⚠️ An older version refuses to open a database that a newer one has changed, so make a backup first if you may want to go back.
+
+Everything it keeps is in the volume `data`: `server.db` and a folder of images. To back it up, stop it and copy that:
+
+```bash
+docker compose stop server
+docker compose cp server:/data ./backup
+docker compose start server
+```
+
+To use a reverse proxy or a tunnel you already have, leave Caddy out and send it to port 8080 of `ghcr.io/kernoeve/eveconsole-services`. ⚠️ That port is plain `http`, so don't open it to the internet by itself. Anything in front should also refuse a request over 10 MB.
+
+The [limits](#limits) can be set in `.env` too, under their names in `wrangler.jsonc`. As anywhere, ⚠️ only `SIGN_IN=everyone` opens a server to every EVE character.
+
+Without Docker, `npm ci && npm run bundle && npm start` runs the same on Node 24, with the settings in the environment and `DATA` naming a folder.
+
+### On Cloudflare by hand
+
 It needs a Cloudflare account; the free plan is enough for a corporation. R2 asks for a card on file even on the free plan. Run these from a copy of this repository.
 
-1. Register an EVE application at [developers.eveonline.com](https://developers.eveonline.com/applications) with **no scopes** and the callback `http://localhost:5052/callback`, which is where EVE Console listens. ⚠️ It must be this server's own: EVE Console refuses a server that names an application another one uses.
-2. In `wrangler.jsonc`:
+1. In `wrangler.jsonc`:
    - give it a `name` and routes of your own, or remove `routes` and set `workers_dev` to `true` for a free `workers.dev` address
    - put that address in `API_HOST` and `IMAGE_HOST`; the two may be the same
    - put the application's Client ID in `EVE_CLIENT_ID`, and a name in `SERVER_NAME`
    - ⚠️ **remove `SIGN_IN`**, so that only members may sign in
    - add `ADMIN_CHARACTERS` with your character's id
-3. `npm ci`, then `npx wrangler d1 create eveconsole-services`, and put the id in `database_id`.
-4. `npx wrangler r2 bucket create eveconsole-images`, then `npx wrangler r2 bucket lifecycle add eveconsole-images expire-all --expire-days 366` as a backstop behind the daily job. Bucket names are per account, so change them here and in `wrangler.jsonc` if one is taken.
-5. `npm run deploy`. It applies the [migrations](migrations) and then deploys.
-6. Sign in from EVE Console, then add your corporation or alliance to **Members**.
+2. `npm ci`, then `npx wrangler d1 create eveconsole-services`, and put the id in `database_id`.
+3. `npx wrangler r2 bucket create eveconsole-images`, then `npx wrangler r2 bucket lifecycle add eveconsole-images expire-all --expire-days 366` as a backstop behind the daily job. Bucket names are per account, so change them here and in `wrangler.jsonc` if one is taken.
+4. `npm run deploy`. It applies the [migrations](migrations) and then deploys.
 
 `npx wrangler secret put ADMIN_TOKEN` is only for a tool that makes the admin calls without a character. Leave it out and there is no such token.
 
@@ -183,10 +215,11 @@ A change to the tables is a new file in `migrations/`. ⚠️ Never edit one tha
 npm ci
 npm run typecheck
 npm test
+npm run test:node
 npm run bundle
 ```
 
-The tests run in the Workers runtime against local D1 and R2, with the real migrations. Tokens are signed with real keys and checked the real way; only what EVE answers is faked.
+The tests run in the Workers runtime against local D1 and R2, with the real migrations. Tokens are signed with real keys and checked the real way; only what EVE answers is faked. `test:node` runs the same tests on Node with the container's SQLite file and folder, and tries its server.
 
 ## Licence
 
