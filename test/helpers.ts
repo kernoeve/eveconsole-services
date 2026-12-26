@@ -107,7 +107,9 @@ export const DESCRIBED = Object.entries(spec.paths).flatMap(([path, calls]) =>
 
 /** Calls the service, and holds the answer to openapi.yaml: every test here is a contract test too. */
 export async function call(url: string, init: RequestInit = {}, settings: object = {}): Promise<Response> {
-  const answer = await app.request(url, init, { ...env, ...settings });
+  // Node asks for the word before it takes a body that is read as it comes; Workers does not mind it.
+  const sent = init.body instanceof ReadableStream ? { ...init, duplex: "half" } as RequestInit : init;
+  const answer = await app.request(url, sent, { ...env, ...settings });
   await meetsSpec(new URL(url), init.method ?? "GET", answer.clone());
   return answer;
 }

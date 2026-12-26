@@ -1,6 +1,6 @@
 {
   "name": "eveconsole-services",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "private": true,
   "license": "GPL-3.0-only",
   "description": "The server behind EVE Console's online services: sign-in with an EVE character, comments, shared articles, fits and layouts, and image hosting for Slack webhooks. Run your own for a corporation or an alliance.",
@@ -11,10 +11,13 @@
     "deploy": "npm run migrate && wrangler deploy",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:node": "vitest run -c vitest.node.config.mjs",
+    "start": "node node/main.mjs",
     "contract": "node scripts/contract.mjs",
     "bundle": "node scripts/bundle.mjs"
   },
   "dependencies": {
+    "@hono/node-server": "^2.2.0",
     "hono": "^4.6.0"
   },
   "devDependencies": {

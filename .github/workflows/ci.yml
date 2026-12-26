@@ -17,4 +17,29 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      - run: npm run test:node
       - run: npm run bundle
+
+  # The container is built and tried for real: nothing else here starts one.
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t eveconsole-services .
+      - name: The compose file is in order
+        run: cp docker/settings.env.example docker/.env && docker compose -f docker/compose.yaml config --quiet
+      - name: It says what is missing, and stops
+        run: |
+          if docker run --rm eveconsole-services > out.txt 2>&1; then echo "it started with no settings"; exit 1; fi
+          grep "SERVER_HOST is not set" out.txt
+      - name: It starts, answers, keeps its data and stops when asked
+        run: |
+          run() { docker run -d --name server -p 8080:8080 -v kept:/data -e SERVER_HOST=guides.test -e SERVER_NAME=Harness -e EVE_CLIENT_ID=0123456789abcdef0123456789abcdef -e ADMIN_CHARACTERS=7001 eveconsole-services; }
+          healthy() { for i in $(seq 40); do [ "$(docker inspect -f '{{.State.Health.Status}}' server)" = healthy ] && return; sleep 1; done; docker logs server; exit 1; }
+          run && healthy
+          curl -fsS localhost:8080/v1/server | tee answer.json
+          grep '"open":false' answer.json
+          docker logs server 2>&1 | grep "Tables brought up to date"
+          docker stop server && [ "$(docker inspect -f '{{.State.ExitCode}}' server)" = 0 ] && docker rm server
+          run && healthy
+          if docker logs server 2>&1 | grep "Tables brought up to date"; then echo "its data was not kept"; exit 1; fi

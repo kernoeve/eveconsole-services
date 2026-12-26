@@ -1,0 +1,32 @@
+# A server of your own on any computer with Docker, reached over https.
+#
+#   1. Copy this file and settings.env.example to a folder, name the second one .env, and fill it in.
+#   2. docker compose up -d
+#
+# Caddy gets the certificate for SERVER_HOST by itself. For that SERVER_HOST has to lead to this computer from the
+# internet, on ports 80 and 443.
+
+name: eveconsole-services
+
+services:
+  server:
+    image: ghcr.io/kernoeve/eveconsole-services:latest
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - data:/data     # The database and the pictures. This is what to back up.
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    command: caddy reverse-proxy --from ${SERVER_HOST} --to server:8080
+    depends_on: [server]
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - certificates:/data
+
+volumes:
+  data:
+  certificates:
