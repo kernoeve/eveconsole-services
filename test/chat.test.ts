@@ -230,8 +230,21 @@ describe("direct messages", () => {
     expect(await refusal(chat(boss, "DELETE", `messages/${m.id}`))).toEqual([404, "not_found"]);
     expect(await refusal(chat(ADMIN, "PUT", `channels/${d.id}`, { name: "x" }))).toEqual([404, "not_found"]);
     expect(await refusal(chat(bob, "DELETE", `messages/${m.id}`))).toEqual([403, "not_moderator"]);
-    expect(await refusal(chat(ann, "POST", "directs", { characterId: 41090 }))).toEqual([404, "not_found"]);
     expect(await refusal(chat(ann, "POST", "directs", { characterId: 5 }))).toEqual([404, "not_found"]);
+  });
+
+  it("can be with oneself, for notes: heard once, and never unread", async () => {
+    const ann = await signedIn(41095), d = await direct(ann, 41095), ear = await live(ann);
+    expect(d).toMatchObject({ with: { id: 41095 }, blocked: false });
+    expect((await direct(ann, 41095)).id).toBe(d.id);
+    const m = await said(ann, d, "buy fuel, <@41095>");
+    await until(() => ear.heard.some((e) => e.type === "messages"));
+    await good(chat(ann, "PUT", `messages/${m.id}`, { body: "buy more fuel" }));
+    await until(() => ear.heard.filter((e) => e.type === "messages").length >= 2);
+    expect(ear.heard.filter((e) => e.type === "messages")).toHaveLength(2);
+    expect((await state(ann)).directs).toMatchObject([{ id: d.id, unread: 0, mentions: 0, lastBody: "buy more fuel" }]);
+    expect((await read(ann, d)).messages).toHaveLength(1);
+    ear.ws.close();
   });
 
   it("stop when either has blocked the other, or they are off", async () => {

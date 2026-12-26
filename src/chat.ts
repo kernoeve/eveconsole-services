@@ -73,7 +73,7 @@ async function told(c: Context<AppEnv>, ch: ChannelRow, ...ids: (number | null)[
   const shown = await shownMessages(c.env.DB, rows.filter((r) => r !== null));
   let to: For = hearers(ch);
   if ("characters" in to) {
-    const theirs = await c.env.DB.prepare(`SELECT character_id AS id FROM characters WHERE character_id IN (?1, ?2) AND chat_from < ?3`).bind(...to.characters, Math.min(...shown.map((m) => m.id))).all<{ id: number }>();
+    const theirs = await c.env.DB.prepare(`SELECT character_id AS id FROM characters WHERE character_id IN (SELECT value FROM json_each(?1)) AND chat_from < ?2`).bind(JSON.stringify(to.characters), Math.min(...shown.map((m) => m.id))).all<{ id: number }>();
     to = { characters: theirs.results.map((r) => r.id) };
   }
   await tell(c.env, to, { type: "messages", messages: shown });
@@ -452,7 +452,8 @@ const characterOf = async (c: Context<AppEnv>, value: unknown): Promise<{ id: nu
 chat.post("/directs", requireKey, chatOn, async (c) => {
   const other = await characterOf(c, (await readJson(c, 1000))?.characterId);
   if (!(await settings(c.env)).directs) return fail(c, 403, "directs_off", "Direct messages are off on this server.");
-  if (!other || other.id === me(c)) return fail(c, 404, "not_found", "That character has never signed in here.");
+  // With oneself too: a place for notes.
+  if (!other) return fail(c, 404, "not_found", "That character has never signed in here.");
   if (!await directBetween(c.env.DB, me(c), other.id) && !await countToday(c.env.DB, me(c), "direct", DIRECTS_PER_DAY))
     return overDay(c, `At most ${DIRECTS_PER_DAY} new conversations a day.`);
   const { id } = await openDirect(c.env.DB, me(c), other.id);

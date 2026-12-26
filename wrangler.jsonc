@@ -16,7 +16,7 @@
     { "pattern": "img.eveconsole.com", "custom_domain": true }
   ],
   "vars": {
-    "SERVICE_VERSION": "0.5.0",
+    "SERVICE_VERSION": "0.5.1",
     "SERVER_NAME": "EVE Console",
     // ⚠️ Without this line only members may sign in.
     "SIGN_IN": "everyone",
