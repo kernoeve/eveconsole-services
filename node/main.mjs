@@ -1,14 +1,14 @@
 // What the container runs: the module that is put on Cloudflare too, with what came with it.
 
 import { readFileSync } from "node:fs";
-import worker from "../dist/index.js";
+import worker, { ChatHub } from "../dist/index.js";
 import { BadSettings, settingsFrom, start } from "./server.mjs";
 
 const manifest = JSON.parse(readFileSync(new URL("../dist/manifest.json", import.meta.url), "utf8"));
 
 try {
   const settings = settingsFrom(process.env, manifest);
-  const running = await start({ worker, manifest, settings, folder: process.env.DATA ?? "/data", port: Number(process.env.PORT ?? 8080) });
+  const running = await start({ worker, ChatHub, manifest, settings, folder: process.env.DATA ?? "/data", port: Number(process.env.PORT ?? 8080) });
   console.log(`${settings.SERVER_NAME}: version ${manifest.version}, for https://${settings.API_HOST}, on port ${running.port}`);
   if (settings.SIGN_IN === "everyone") console.log("SIGN_IN is everyone: any EVE character may sign in.");
 

@@ -3,6 +3,7 @@
 import { Hono } from "hono";
 import { ADMINS, MEMBERS } from "./access";
 import { requireAdmin } from "./auth";
+import { renewAll } from "./chat-hub";
 import { randomHex } from "./crypto";
 import { nowIso } from "./db";
 import type { AppEnv } from "./env";
@@ -88,6 +89,7 @@ groups.put("/:id", async (c) => {
     ...write(c.env.DB, id, members),
   ]);
   await log(c, "group", null, null, `${name}: ${was.members.length} members before, ${members.length} now`);
+  await renewAll(c.env);
   return c.json((await one(c.env.DB, id))!);
 });
 
@@ -101,6 +103,11 @@ groups.delete("/:id", async (c) => {
     `SELECT name FROM folders WHERE add_rule = 'groups' AND EXISTS (SELECT 1 FROM json_each(add_groups) WHERE value = ?1)`,
   ).bind(id).first<{ name: string }>();
   if (used) return fail(c, 409, "in_use", `The folder ${used.name} names this group. Change the folder first.`);
+  const channel = await c.env.DB.prepare(
+    `SELECT name FROM chat_channels WHERE kind = 'channel' AND removed_at IS NULL AND EXISTS
+       (SELECT 1 FROM (SELECT value FROM json_each(read_groups) UNION SELECT value FROM json_each(post_groups) UNION SELECT value FROM json_each(mod_groups)) WHERE value = ?1)`,
+  ).bind(id).first<{ name: string }>();
+  if (channel) return fail(c, 409, "in_use", `The channel ${channel.name} names this group. Change the channel first.`);
 
   await c.env.DB.batch([
     c.env.DB.prepare(`DELETE FROM group_members WHERE group_id = ?1`).bind(id),

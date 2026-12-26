@@ -5,12 +5,13 @@ import { mkdtempSync, readdirSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
+import { WebSocket } from "ws";
 import { MIGRATIONS } from "./cloudflare.mjs";
 import { BadSettings, settingsFrom, start } from "../node/server.mjs";
 import { Database } from "../node/sqlite.mjs";
 import { Files } from "../node/files.mjs";
-import worker from "../src/index";
+import worker, { ChatHub } from "../src/index";
 import { claimsFor, jwt } from "../test/helpers";
 
 const CLIENT = "0123456789abcdef0123456789abcdef";
@@ -71,7 +72,7 @@ describe("running", () => {
   const folder = mkdtempSync(join(tmpdir(), "ecs-server-"));
   const said = [];
   let running;
-  const up = async () => (running = await start({ worker, manifest, settings: settingsFrom(given, manifest), folder, port: 0, say: (s) => said.push(s) }));
+  const up = async () => (running = await start({ worker, ChatHub, manifest, settings: settingsFrom(given, manifest), folder, port: 0, say: (s) => said.push(s) }));
   afterAll(() => running?.stop());
 
   // Over a real connection. The tests' fetch is EVE's stand-in, so this goes around it.
@@ -121,6 +122,32 @@ describe("running", () => {
     expect(gone.json().deleted).toHaveLength(1);
     expect((await ask(path)).status).toBe(404);
     expect(readdirSync(join(folder, "images"))).toEqual([]);
+  });
+
+  it("carries chat over a live connection, and hangs up when it stops", async () => {
+    const { key } = (await ask("/v1/auth/eve", { method: "POST", body: JSON.stringify({ accessToken: await jwt(claimsFor(7001, { aud: [CLIENT, "EVE Online"] })) }) })).json();
+    const mine = { Authorization: `Bearer ${key}` }, heard = [];
+    const open = (headers) => new Promise((done) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${running.port}/v1/chat/socket`, { headers });
+      ws.on("message", (m) => heard.push(m.toString())).on("close", (code) => heard.push(code)).on("error", () => {});
+      ws.on("open", () => done(ws)).on("unexpected-response", (_, r) => done(r.statusCode));
+    });
+    expect(await open({ Authorization: "Bearer nobody" })).toBe(401);
+
+    const channel = (await ask("/v1/chat/channels", { method: "POST", headers: mine, body: JSON.stringify({ name: "talk" }) })).json();
+    const ws = await open(mine);
+    ws.send("ping");
+    await vi.waitFor(() => expect(heard).toEqual(["pong"]));
+    const sent = await ask(`/v1/chat/channels/${channel.id}/messages`, { method: "POST", headers: mine, body: JSON.stringify({ clientId: "over-the-wire", body: "o7 ☺" }) });
+    expect(sent.status).toBe(201);
+    await vi.waitFor(() => expect(JSON.parse(heard.at(-1))).toEqual({ type: "messages", messages: [sent.json()] }));
+    await ask(`/v1/chat/channels/${channel.id}`, { method: "DELETE", headers: mine });
+    await vi.waitFor(() => expect(heard.at(-1)).toBe(4001));
+
+    await open(mine);
+    await running.stop();
+    await vi.waitFor(() => expect(heard.at(-1)).toBe(1006));
+    await up();
   });
 
   it("stops reading a sign-in far too long to be one", async () => {

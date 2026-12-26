@@ -4,6 +4,8 @@
 
 import { Hono } from "hono";
 import { hiddenAdmin } from "./auth";
+import { endCharacter } from "./chat-hub";
+import { hideAllOf, showAllOf } from "./chat-messages";
 import { findContent, holds, listContent, removeAllOf, removeContent, restoreBanned, restoreContent, type ContentRow, type ContentType } from "./content";
 import { decodeCursor, encodeCursor, nowIso, usage } from "./db";
 import type { AppEnv, Bindings } from "./env";
@@ -168,6 +170,8 @@ admin.post("/characters/:id/ban", async (c) => {
     c.env.DB.prepare(`DELETE FROM api_keys WHERE character_id = ?1`).bind(id),
   ]);
   const contentRemoved = await removeAllOf(c.env.DB, id, "ban", reason);
+  await hideAllOf(c.env.DB, id);
+  await endCharacter(c.env, id);
   const imagesRemoved = await banImages(c.env.DB, c.env.IMAGES, id);
   await log(c, "ban", id, null, `${until ? `until ${until}` : "for good"}: ${reason}`);
   return c.json({ banned: true, until, imagesRemoved, contentRemoved });
@@ -178,6 +182,7 @@ admin.post("/characters/:id/unban", async (c) => {
   if (!id) return fail(c, 400, "bad_request", "That is not a character id.");
   await c.env.DB.prepare(`UPDATE characters SET banned_at = NULL, ban_reason = NULL, banned_until = NULL WHERE character_id = ?1`).bind(id).run();
   const contentRestored = await restoreBanned(c.env.DB, id);
+  await showAllOf(c.env.DB, id);
   await log(c, "unban", id, null);
   return c.json({ banned: false, contentRestored });
 });

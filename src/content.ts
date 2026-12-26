@@ -4,6 +4,7 @@
 // Removed is a mark, not a delete: a report is still open when its author takes the text down. The
 // daily job deletes for good what an author removed 30 days ago.
 
+import { showAllOf } from "./chat-messages";
 import type { Reaction } from "./reactions";
 import { randomHex } from "./crypto";
 import { decodeCursor, encodeCursor, isoIn, nowIso } from "./db";
@@ -199,6 +200,7 @@ export async function endBans(db: D1Database): Promise<number> {
     .bind(now).all<{ character_id: number; banned_until: string }>();
   for (const { character_id: id, banned_until: until } of over.results) {
     const restored = await restoreBanned(db, id);
+    await showAllOf(db, id);
     await db.batch([
       // Only the ban that was over: one made since stands.
       db.prepare(`UPDATE characters SET banned_at = NULL, ban_reason = NULL, banned_until = NULL WHERE character_id = ?1 AND banned_until = ?2`).bind(id, until),
