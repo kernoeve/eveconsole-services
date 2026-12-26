@@ -1125,7 +1125,7 @@ components:
 
     Chat:
       type: object
-      required: [seq, settings, limits, admin, channels, directs, online, threads]
+      required: [seq, settings, limits, admin, channels, directs, online, threads, reports]
       properties:
         seq: { type: integer, description: "Goes up with every change; ask for the changes since the last one had" }
         settings: { $ref: "#/components/schemas/ChatSettings" }
@@ -1135,6 +1135,7 @@ components:
         directs: { type: array, items: { $ref: "#/components/schemas/ChatDirect" } }
         online: { type: [array, "null"], items: { type: integer }, description: "The characters connected, or null when this server does not say" }
         threads: { type: integer, description: "How many of the caller's threads have something new" }
+        reports: { type: integer, description: "How many reported messages wait for a decision; 0 for anybody but an admin" }
       additionalProperties: false
     ChatSettings:
       type: object

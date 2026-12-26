@@ -387,6 +387,26 @@ describe("moderating", () => {
     await said(ann, here, "sorry");
   });
 
+  it("the admins are told how many reported messages wait, and nobody else is", async () => {
+    const boss = await signedIn(41160), ann = await signedIn(41161), bob = await signedIn(41162), ch = await channel();
+    await env.DB.prepare(`INSERT INTO group_members (group_id, kind, id) VALUES ('admins', 'character', 41160)`).run();
+    const one = await said(bob, ch, "one"), two = await said(bob, ch, "two");
+    const a = await live(boss), b = await live(ann), waits = () => a.heard.filter((e) => e.type === "reports").map((e) => e.reports);
+    await good(chat(ann, "POST", `messages/${one.id}/report`, { reason: "spam" }));
+    await good(chat(boss, "POST", `messages/${one.id}/report`, { reason: "spam" }));
+    await good(chat(ann, "POST", `messages/${two.id}/report`, { reason: "abuse" }));
+    await until(() => waits().length === 3);
+    expect(waits()).toEqual([1, 1, 2]);
+    expect([(await state(boss)).reports, (await state(ann)).reports]).toEqual([2, 0]);
+    expect(await good(ask(ADMIN, "GET", "admin/stats"))).toMatchObject({ openChatReports: 2 });
+
+    // With the admin site's token, which is no character.
+    await good(chat(ADMIN, "POST", `reports/${one.id}`, { takeDown: false }));
+    await until(() => waits().length === 4);
+    expect(waits().at(-1)).toBe(1);
+    expect(b.heard.some((e) => e.type === "reports")).toBe(false);
+  });
+
   it("a report brings the message and the five before it to the admins, and no more", async () => {
     const ann = await signedIn(41150), bob = await signedIn(41151), d = await direct(ann, 41151);
     for (let n = 1; n <= 7; n++) await said(ann, d, `line ${n}`);

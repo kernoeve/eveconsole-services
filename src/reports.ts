@@ -50,6 +50,10 @@ export async function reportsAbout(db: D1Database, contentIds: string[]): Promis
   return rows.results;
 }
 
+/** How many chat messages wait for a decision, however many reported each. */
+export const waitingReports = async (db: D1Database): Promise<number> =>
+  (await db.prepare(`SELECT COUNT(DISTINCT message_id) AS n FROM chat_reports WHERE state = 'open'`).first<{ n: number }>())!.n;
+
 /** The pieces with a report waiting, the one that has waited longest first. */
 export async function openReports(db: D1Database, limit: number): Promise<{ id: string; reports: number }[]> {
   const rows = await db.prepare(

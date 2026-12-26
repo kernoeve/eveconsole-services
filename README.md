@@ -164,6 +164,7 @@ Channels, direct messages between two characters, and threads under a message. A
 | `read` | The caller has read `channelId`, or its thread `threadId`, up to `readId` in another of their apps |
 | `typing` | `character` is writing in `channelId`, or in its thread `threadId` |
 | `presence` | `characterId` has connected or gone, by `online`, where that is told |
+| `reports` | How many reported messages wait for a decision, `reports`. Admins only |
 
 Everything an app does is a call. Over the connection it says only `ping`, and hears `pong`.
 
@@ -185,7 +186,7 @@ These need `Authorization: Bearer` with the server's `ADMIN_TOKEN`, or with the 
 
 | Call | What it does |
 |---|---|
-| `GET /v1/admin/stats` | Totals: characters, online, banned, waiting reports, posts, images |
+| `GET /v1/admin/stats` | Totals: characters, online, banned, waiting reports (`openChatReports` for chat's), posts, images |
 | `GET /v1/admin/characters?q=&show=&sort=&cursor=` | Who has signed in. `show` is `online`, `banned`, `noted` or `reported`; `sort` is `seen`, `name` or `first`, and `order` `asc` or `desc` |
 | `GET /v1/admin/characters/{id}` | One character, with their images and what was decided about them |
 | `PUT /v1/admin/characters/{id}/note` `{"note": "…"}` | Keeps a note. The character is never sent it |

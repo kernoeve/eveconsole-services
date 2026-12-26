@@ -294,6 +294,7 @@ admin.get("/stats", async (c) => {
             (SELECT COUNT(*) FROM characters WHERE last_seen > ?3) AS seenThisMonth,
             (SELECT COUNT(*) FROM characters c WHERE ${BANNED("?4")}) AS banned,
             (SELECT COUNT(DISTINCT content_id) FROM reports WHERE state = 'open') AS openReports,
+            (SELECT COUNT(DISTINCT message_id) FROM chat_reports WHERE state = 'open') AS openChatReports,
             (SELECT COUNT(*) FROM content WHERE type = 'comment' AND removed_at IS NULL) AS comments,
             (SELECT COUNT(*) FROM content WHERE type <> 'comment' AND removed_at IS NULL) AS documents,
             (SELECT COUNT(*) FROM images WHERE expires_at > ?4) AS images,

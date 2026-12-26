@@ -18,11 +18,13 @@ export interface Listener {
   channels: string[];
   /** Whether people here are told who is connected. */
   shows: boolean;
+  /** Told of what waits for an admin. */
+  admin: boolean;
 }
 interface Kept extends Listener { at: number }
 
-/** Who something is for: the readers of a channel, some characters, or everybody. */
-export type For = { channel: string } | { characters: number[] } | "all";
+/** Who something is for: the readers of a channel, some characters, the admins, or everybody. */
+export type For = { channel: string } | { characters: number[] } | "admins" | "all";
 
 const RENEW_MS = 3_600_000;
 const MOST_EACH = 10;
@@ -92,10 +94,10 @@ export class ChatHub {
 
   private tell(to: For, event: object): void {
     const text = JSON.stringify(event), old = Date.now() - RENEW_MS;
-    const those = to !== "all" && "characters" in to ? to.characters.flatMap((id) => this.ctx.getWebSockets(String(id))) : this.ctx.getWebSockets();
+    const those = typeof to === "object" && "characters" in to ? to.characters.flatMap((id) => this.ctx.getWebSockets(String(id))) : this.ctx.getWebSockets();
     for (const ws of those) {
       const who = this.who(ws);
-      if (!who || (to !== "all" && "channel" in to && !who.channels.includes(to.channel))) continue;
+      if (!who || (to === "admins" && !who.admin) || (typeof to === "object" && "channel" in to && !who.channels.includes(to.channel))) continue;
       if (who.at < old) { this.close(ws, RENEW, "renew"); continue; }
       try { ws.send(text); } catch { this.close(ws, RENEW, "renew"); }
     }
