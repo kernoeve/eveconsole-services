@@ -12,6 +12,8 @@ import { countToday } from "./db";
 import { limits, type AppEnv } from "./env";
 import { Tree } from "./folders";
 import { fail, pageSize, readJson, secondsToNextUtcDay } from "./http";
+import { iconsOf, linkIcon, setLinkIcon } from "./link-icons";
+import { addReaction, hasReaction, isEmoji, MOST_REACTIONS, reactionsTo, removeReaction, removeReactionsOf } from "./reactions";
 import { addReport, REPORT_REASONS, type ReportReason } from "./reports";
 import {
   BROWSABLE, clean, commentBody, DOCUMENT_TYPES, documentBody, documentTitle, pageAddress, parseSubject, refused, SUBJECT_KINDS,
@@ -51,7 +53,13 @@ async function editor(c: Context<AppEnv>, rows: ContentRow[]): Promise<MayEdit> 
   return (r) => r.character_id === me || tree.mayEdit(r.folder_id, who);
 }
 
-const shownOne = async (c: Context<AppEnv>, row: ContentRow) => shownDocument(row, c.get("caller").characterId, await editor(c, [row]));
+const reactions = async (c: Context<AppEnv>, row: ContentRow) => (await reactionsTo(c.env.DB, [row.id], c.get("caller").characterId)).get(row.id)!;
+
+const shownOne = async (c: Context<AppEnv>, row: ContentRow) => {
+  const [mayEdit, those] = await Promise.all([editor(c, [row]), reactions(c, row)]);
+  return shownDocument(row, c.get("caller").characterId, mayEdit, those);
+};
+const oneComment = async (c: Context<AppEnv>, row: ContentRow) => shownComment(row, c.get("caller").characterId, await reactions(c, row));
 
 interface Refusal { status: 400 | 403; error: string; message: string }
 
@@ -83,10 +91,11 @@ community.get("/comments", async (c) => {
   if (!subject) return fail(c, 400, "bad_subject", "Send subject as kind:id, such as type:587.");
   const page = await commentsOn(c.env.DB, subject, pageSize(c.req.query("limit"), 50, 100), c.req.query("cursor"));
   const reader = c.get("caller").characterId;
+  const [counts, those] = await Promise.all([countsFor(c.env.DB, subject), reactionsTo(c.env.DB, page.rows.map((r) => r.id), reader)]);
   return c.json({
     subject,
-    counts: await countsFor(c.env.DB, subject),
-    comments: page.rows.map((r) => shownComment(r, reader)),
+    counts,
+    comments: page.rows.map((r) => shownComment(r, reader, those.get(r.id)!)),
     nextCursor: page.nextCursor,
   });
 });
@@ -104,7 +113,7 @@ community.post("/comments", async (c) => {
     return overLimit(c, `At most ${cap.maxCommentsPerDay} comments a day.`);
 
   const id = await addContent(c.env.DB, caller.characterId, { type: "comment", title: "", body, tags: [], subjects: [subject] });
-  return c.json(shownComment((await liveContent(c.env.DB, id))!, caller.characterId), 201);
+  return c.json(await oneComment(c, (await liveContent(c.env.DB, id))!), 201);
 });
 
 community.put("/comments/:id", async (c) => {
@@ -114,13 +123,13 @@ community.put("/comments/:id", async (c) => {
   const sent = await readJson(c, MAX_BODY);
   const body = commentBody(sent?.body, cap);
   if (refused(body)) return fail(c, 400, body.error, body.message);
-  if (body === row.body) return c.json(shownComment(row, caller.characterId));
+  if (body === row.body) return c.json(await oneComment(c, row));
 
   if (!await countToday(c.env.DB, caller.characterId, "edit", cap.maxEditsPerDay))
     return overLimit(c, `At most ${cap.maxEditsPerDay} edits a day.`);
   if (!await editContent(c.env.DB, row, { title: "", body, tags: [], subjects: JSON.parse(row.subjects) as Subject[] }))
     return fail(c, 409, "changed", "This was changed somewhere else. Load it again.");
-  return c.json(shownComment((await liveContent(c.env.DB, row.id))!, caller.characterId));
+  return c.json(await oneComment(c, (await liveContent(c.env.DB, row.id))!));
 });
 
 community.delete("/comments/:id", async (c) => {
@@ -150,8 +159,8 @@ community.get("/documents", async (c) => {
     types: type ? [type] : [...DOCUMENT_TYPES], folderId, browsable: c.req.query("browsable") === "true",
     subject, authorId, tag: c.req.query("tag"), text: c.req.query("q")?.slice(0, 100),
   }, pageSize(c.req.query("limit"), 50, 100), c.req.query("cursor"));
-  const mayEdit = await editor(c, page.rows);
-  return c.json({ documents: page.rows.map((r) => shownListed(r, caller.characterId, mayEdit)), nextCursor: page.nextCursor });
+  const [mayEdit, icons] = await Promise.all([editor(c, page.rows), iconsOf(c.env.DB, page.rows)]);
+  return c.json({ documents: page.rows.map((r) => shownListed(r, caller.characterId, mayEdit)), nextCursor: page.nextCursor, icons });
 });
 
 community.get("/documents/:id", async (c) => {
@@ -229,6 +238,21 @@ community.put("/documents/:id/folder", async (c) => {
   return c.json(await shownOne(c, (await liveContent(c.env.DB, id))!));
 });
 
+/** Sets the picture a link is listed with, or with null takes it away. Its words and version stay. */
+community.put("/documents/:id/icon", async (c) => {
+  const cap = limits(c.env);
+  const id = c.req.param("id");
+  const row = ID.test(id) ? await liveContent(c.env.DB, id) : null;
+  if (!row || row.type !== "link" || !(await editor(c, [row]))(row)) return notFound(c);
+  const sent = await readJson(c, 20_000);
+  const icon = sent?.icon === null ? null : linkIcon(sent?.icon);
+  if (icon === null && sent?.icon !== null) return fail(c, 400, "bad_icon", "Send icon: a PNG of at most 64 by 64 and 8,000 bytes, in base64, or null for none.");
+  if (!await countToday(c.env.DB, c.get("caller").characterId, "edit", cap.maxEditsPerDay))
+    return overLimit(c, `At most ${cap.maxEditsPerDay} edits a day.`);
+  await setLinkIcon(c.env.DB, id, icon);
+  return c.json(await shownOne(c, (await liveContent(c.env.DB, id))!));
+});
+
 community.delete("/documents/:id", async (c) => {
   const row = await own(c, ...DOCUMENT_TYPES);
   if (!row) return notFound(c);
@@ -238,8 +262,26 @@ community.delete("/documents/:id", async (c) => {
 
 // ── Everything of mine, and reports ──────────────────────────────────────────
 
-community.delete("/content/mine", async (c) =>
-  c.json({ removed: await removeAllOf(c.env.DB, c.get("caller").characterId, "author") }));
+community.delete("/content/mine", async (c) => {
+  await removeReactionsOf(c.env.DB, c.get("caller").characterId);
+  return c.json({ removed: await removeAllOf(c.env.DB, c.get("caller").characterId, "author") });
+});
+
+/** Puts one emoji to a comment or a document, or takes the caller's own back. */
+community.put("/content/:id/reactions", async (c) => {
+  const cap = limits(c.env), me = c.get("caller").characterId;
+  const id = c.req.param("id");
+  const row = ID.test(id) ? await liveContent(c.env.DB, id) : null;
+  if (!row) return notFound(c);
+  const sent = await readJson(c, 1000);
+  if (!isEmoji(sent?.emoji) || typeof sent.on !== "boolean") return fail(c, 400, "bad_reaction", "Send emoji, which is one emoji, and on.");
+  if (!sent.on) await removeReaction(c.env.DB, id, me, sent.emoji);
+  else if (!await hasReaction(c.env.DB, id, me, sent.emoji)) {
+    if (!await countToday(c.env.DB, me, "reaction", cap.maxReactionsPerDay)) return overLimit(c, `At most ${cap.maxReactionsPerDay} reactions a day.`);
+    if (!await addReaction(c.env.DB, id, me, sent.emoji)) return fail(c, 400, "too_many_reactions", `At most ${MOST_REACTIONS} reactions to one post.`);
+  }
+  return c.json({ reactions: await reactions(c, row) });
+});
 
 community.post("/content/:id/report", async (c) => {
   const cap = limits(c.env), caller = c.get("caller");

@@ -3,7 +3,7 @@
 openapi: 3.1.0
 info:
   title: EVE Console online services
-  version: 0.3.0
+  version: 0.4.0
 servers:
   - url: https://api.eveconsole.com
 security:
@@ -222,6 +222,21 @@ paths:
         "404": { $ref: "#/components/responses/Refused" }
         "502": { $ref: "#/components/responses/Refused" }
 
+  /v1/documents/{id}/icon:
+    parameters:
+      - { $ref: "#/components/parameters/id" }
+    put:
+      summary: Sets the picture a link is listed with. Its author, or whoever may change it
+      requestBody: { $ref: "#/components/requestBodies/LinkIcon" }
+      responses:
+        "200": { description: As it is now, content: { application/json: { schema: { $ref: "#/components/schemas/Document" } } } }
+        "400": { $ref: "#/components/responses/Refused" }
+        "401": { $ref: "#/components/responses/Refused" }
+        "403": { $ref: "#/components/responses/Refused" }
+        "404": { $ref: "#/components/responses/Refused" }
+        "429": { $ref: "#/components/responses/Refused" }
+        "502": { $ref: "#/components/responses/Refused" }
+
   /v1/folders:
     get:
       summary: Every folder, in order, with what the caller may do in each
@@ -312,6 +327,20 @@ paths:
         "401": { $ref: "#/components/responses/Refused" }
         "403": { $ref: "#/components/responses/Refused" }
         "502": { $ref: "#/components/responses/Refused" }
+  /v1/content/{id}/reactions:
+    parameters:
+      - { $ref: "#/components/parameters/id" }
+    put:
+      summary: Puts one emoji to a comment or a document, or takes the caller's own back
+      requestBody: { $ref: "#/components/requestBodies/ReactionSet" }
+      responses:
+        "200": { description: All of them as they are now, content: { application/json: { schema: { $ref: "#/components/schemas/Reactions" } } } }
+        "400": { $ref: "#/components/responses/Refused" }
+        "401": { $ref: "#/components/responses/Refused" }
+        "403": { $ref: "#/components/responses/Refused" }
+        "404": { $ref: "#/components/responses/Refused" }
+        "429": { $ref: "#/components/responses/Refused" }
+
   /v1/content/{id}/report:
     parameters:
       - { $ref: "#/components/parameters/id" }
@@ -344,6 +373,8 @@ components:
     CommentEdit: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/CommentEdit" } } } }
     NewDocument: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/NewDocument" } } } }
     DocumentEdit: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/DocumentEdit" } } } }
+    ReactionSet: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ReactionSet" } } } }
+    LinkIcon: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/LinkIcon" } } } }
     Move: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/Move" } } } }
     NewFolder: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/NewFolder" } } } }
     FolderEdit: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/FolderEdit" } } } }
@@ -376,7 +407,7 @@ components:
       additionalProperties: false
     Limits:
       type: object
-      required: [maxImageBytes, maxStoredBytes, maxUploadsPerDay, maxExpiresInDays, maxCommentLength, maxCommentLinks, maxArticleLength, maxFitLength, maxLayoutLength, maxCommentsPerDay, maxDocumentsPerDay, maxEditsPerDay, maxReportsPerDay]
+      required: [maxImageBytes, maxStoredBytes, maxUploadsPerDay, maxExpiresInDays, maxCommentLength, maxCommentLinks, maxArticleLength, maxFitLength, maxLayoutLength, maxCommentsPerDay, maxDocumentsPerDay, maxEditsPerDay, maxReportsPerDay, maxReactionsPerDay]
       properties:
         maxImageBytes: { type: integer }
         maxStoredBytes: { type: integer }
@@ -391,6 +422,7 @@ components:
         maxDocumentsPerDay: { type: integer }
         maxEditsPerDay: { type: integer }
         maxReportsPerDay: { type: integer }
+        maxReactionsPerDay: { type: integer }
       additionalProperties: false
     Usage:
       type: object
@@ -528,7 +560,7 @@ components:
 
     Comment:
       type: object
-      required: [id, subject, author, body, createdAt, editedAt, version, mine]
+      required: [id, subject, author, body, createdAt, editedAt, version, mine, reactions]
       properties:
         id: { type: string }
         subject: { $ref: "#/components/schemas/Subject" }
@@ -538,6 +570,7 @@ components:
         editedAt: { type: [string, "null"] }
         version: { type: integer }
         mine: { type: boolean }
+        reactions: { type: array, items: { $ref: "#/components/schemas/Reaction" } }
       additionalProperties: false
     CommentPage:
       type: object
@@ -565,13 +598,14 @@ components:
       enum: [article, fit, layout, link]
     ListedDocument:
       type: object
-      required: [id, type, title, excerpt, url, folderId, tags, subjects, author, createdAt, updatedAt, editedBy, version, mine, mayEdit]
+      required: [id, type, title, excerpt, url, icon, folderId, tags, subjects, author, createdAt, updatedAt, editedBy, version, mine, mayEdit]
       properties:
         id: { type: string }
         type: { $ref: "#/components/schemas/DocumentType" }
         title: { type: string }
         excerpt: { type: string, description: The start of an article or a link. Empty for the others }
         url: { type: [string, "null"], description: Where a link goes }
+        icon: { type: [string, "null"], description: "The picture a link is listed with: its key in icons, which a list of documents carries" }
         folderId: { type: [string, "null"], description: The folder it can be browsed in }
         tags: { type: array, items: { type: string } }
         subjects: { type: array, items: { $ref: "#/components/schemas/Subject" } }
@@ -585,7 +619,7 @@ components:
       additionalProperties: false
     Document:
       type: object
-      required: [id, type, title, excerpt, url, folderId, tags, subjects, author, createdAt, updatedAt, editedBy, version, mine, mayEdit, body]
+      required: [id, type, title, excerpt, url, icon, folderId, tags, subjects, author, createdAt, updatedAt, editedBy, version, mine, mayEdit, body, reactions]
       description: "body is Markdown for an article, EFT text for a fit, JSON for a layout, and a few plain words for a link"
       properties:
         id: { type: string }
@@ -593,6 +627,7 @@ components:
         title: { type: string }
         excerpt: { type: string }
         url: { type: [string, "null"], description: Where a link goes }
+        icon: { type: [string, "null"], description: "The picture a link is listed with: its key in icons, which a list of documents carries" }
         folderId: { type: [string, "null"], description: The folder it can be browsed in }
         tags: { type: array, items: { type: string } }
         subjects: { type: array, items: { $ref: "#/components/schemas/Subject" } }
@@ -604,11 +639,13 @@ components:
         mine: { type: boolean }
         mayEdit: { type: boolean }
         body: { type: string }
+        reactions: { type: array, items: { $ref: "#/components/schemas/Reaction" } }
       additionalProperties: false
     DocumentPage:
       type: object
-      required: [documents, nextCursor]
+      required: [documents, nextCursor, icons]
       properties:
+        icons: { type: object, description: "The pictures of the links in documents, each once: a PNG in base64", additionalProperties: { type: string } }
         documents: { type: array, items: { $ref: "#/components/schemas/ListedDocument" } }
         nextCursor: { type: [string, "null"] }
       additionalProperties: false
@@ -632,8 +669,32 @@ components:
         tags: { type: array, items: { type: string } }
         subjects: { type: array, items: { $ref: "#/components/schemas/Subject" } }
         url: { type: string, description: Needed for a link }
-        folderId: { type: [string, "null"], description: Left out, it stays where it is }
+        folderId: { type: [string, "null"], description: "Left out, it stays where it is" }
         version: { type: integer, description: The version this change was made from }
+    Reaction:
+      type: object
+      required: [emoji, count, who, mine]
+      properties:
+        emoji: { type: string }
+        count: { type: integer }
+        who: { type: array, items: { type: string }, description: The names of the first 20 who chose it }
+        mine: { type: boolean }
+      additionalProperties: false
+    Reactions:
+      type: object
+      required: [reactions]
+      properties: { reactions: { type: array, items: { $ref: "#/components/schemas/Reaction" } } }
+      additionalProperties: false
+    ReactionSet:
+      type: object
+      required: [emoji, on]
+      properties:
+        emoji: { type: string, description: One emoji }
+        on: { type: boolean, description: True puts it there and false takes it back }
+    LinkIcon:
+      type: object
+      required: [icon]
+      properties: { icon: { type: [string, "null"], description: "A PNG of at most 64 by 64 and 8,000 bytes, in base64" } }
     Move:
       type: object
       required: [folderId]
@@ -648,10 +709,10 @@ components:
       required: [id, parentId, name, position, documents, own, add, groups, sharedEdit, mayAdd]
       properties:
         id: { type: string }
-        parentId: { type: [string, "null"], description: Null directly under the root, where only admins may add }
+        parentId: { type: [string, "null"], description: "Null directly under the root, where only admins may add" }
         name: { type: string }
         position: { type: integer }
-        documents: { type: integer, description: How many are in it, not counting the folders inside }
+        documents: { type: integer, description: "How many are in it, not counting the folders inside" }
         own: { $ref: "#/components/schemas/FolderRules" }
         add: { $ref: "#/components/schemas/AddRule" }
         groups: { type: array, items: { $ref: "#/components/schemas/GroupName" } }
@@ -682,7 +743,7 @@ components:
         parentId: { type: [string, "null"] }
         position: { type: integer }
         add: { anyOf: [{ $ref: "#/components/schemas/AddRule" }, { type: "null" }] }
-        groups: { type: array, items: { type: string }, description: Group ids, when add is groups }
+        groups: { type: array, items: { type: string }, description: "Group ids, when add is groups" }
         sharedEdit: { type: [boolean, "null"] }
     FolderEdit:
       type: object

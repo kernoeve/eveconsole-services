@@ -22,6 +22,7 @@ export default defineConfig(async () => ({
           MAX_DOCUMENTS_PER_DAY: "6",
           MAX_EDITS_PER_DAY: "6",
           MAX_REPORTS_PER_DAY: "4",
+          MAX_REACTIONS_PER_DAY: "24",
         },
       },
     }),

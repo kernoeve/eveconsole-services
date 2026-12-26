@@ -16,7 +16,7 @@
     { "pattern": "img.eveconsole.com", "custom_domain": true }
   ],
   "vars": {
-    "SERVICE_VERSION": "0.3.0",
+    "SERVICE_VERSION": "0.4.0",
     "SERVER_NAME": "EVE Console",
     // ⚠️ Without this line only members may sign in.
     "SIGN_IN": "everyone",
@@ -38,6 +38,7 @@
     "MAX_DOCUMENTS_PER_DAY": "20",     // articles, fits and layouts together
     "MAX_EDITS_PER_DAY": "100",
     "MAX_REPORTS_PER_DAY": "20",
+    "MAX_REACTIONS_PER_DAY": "300",
 
     // How often a running app says so. Each is a row written, of an allowance the whole account
     // shares: 600 is 144 a day for an app left on.

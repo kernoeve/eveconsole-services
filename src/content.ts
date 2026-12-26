@@ -4,6 +4,7 @@
 // Removed is a mark, not a delete: a report is still open when its author takes the text down. The
 // daily job deletes for good what an author removed 30 days ago.
 
+import type { Reaction } from "./reactions";
 import { randomHex } from "./crypto";
 import { decodeCursor, encodeCursor, isoIn, nowIso } from "./db";
 import type { Subject } from "./text";
@@ -22,6 +23,7 @@ export interface ContentRow {
   subjects: string;
   folder_id: string | null;
   url: string | null;
+  icon: string | null;
   edited_by: number | null;
   edited_name: string | null;
   version: number;
@@ -32,14 +34,14 @@ export interface ContentRow {
   removed_reason: string | null;
 }
 
-const COLUMNS = `t.id, t.type, t.character_id, c.name, t.title, t.body, t.tags, t.subjects, t.folder_id, t.url,
+const COLUMNS = `t.id, t.type, t.character_id, c.name, t.title, t.body, t.tags, t.subjects, t.folder_id, t.url, t.icon,
   t.edited_by, e.name AS edited_name, t.version, t.created_at, t.updated_at,
   t.removed_at, t.removed_by, t.removed_reason`;
 const WHO = `JOIN characters c ON c.character_id = t.character_id LEFT JOIN characters e ON e.character_id = t.edited_by`;
 const FROM = `FROM content t ${WHO}`;
 
 /** A comment as the app is given it. */
-export const shownComment = (r: ContentRow, reader: number) => ({
+export const shownComment = (r: ContentRow, reader: number, reactions: Reaction[]) => ({
   id: r.id,
   subject: (JSON.parse(r.subjects) as Subject[])[0],
   author: { id: r.character_id, name: r.name },
@@ -48,6 +50,7 @@ export const shownComment = (r: ContentRow, reader: number) => ({
   editedAt: r.version > 1 ? r.updated_at : null,
   version: r.version,
   mine: r.character_id === reader,
+  reactions,
 });
 
 /** Whether a reader may change a piece. */
@@ -60,6 +63,7 @@ export const shownListed = (r: ContentRow, reader: number, mayEdit: MayEdit) => 
   title: r.title,
   excerpt: r.type === "article" || r.type === "link" ? r.body.slice(0, 300) : "",
   url: r.url,
+  icon: r.icon,
   folderId: r.folder_id,
   tags: JSON.parse(r.tags) as string[],
   subjects: JSON.parse(r.subjects) as Subject[],
@@ -73,7 +77,8 @@ export const shownListed = (r: ContentRow, reader: number, mayEdit: MayEdit) => 
   mayEdit: mayEdit(r),
 });
 
-export const shownDocument = (r: ContentRow, reader: number, mayEdit: MayEdit) => ({ ...shownListed(r, reader, mayEdit), body: r.body });
+export const shownDocument = (r: ContentRow, reader: number, mayEdit: MayEdit, reactions: Reaction[]) =>
+  ({ ...shownListed(r, reader, mayEdit), body: r.body, reactions });
 
 export interface NewContent {
   type: ContentType;
@@ -124,7 +129,8 @@ export async function editContent(
                 SELECT id, version, title, body, ?3, url, edited_by FROM content WHERE id = ?1 AND version = ?2 AND removed_at IS NULL`)
       .bind(was.id, was.version, now),
     db.prepare(`UPDATE content SET title = ?3, body = ?4, tags = ?5, subjects = ?6, version = version + 1, updated_at = ?7,
-                  url = ?8, folder_id = ?9, edited_by = ?10
+                  url = ?8, folder_id = ?9, edited_by = ?10,
+                  icon = CASE WHEN url IS ?8 THEN icon END  -- Another address is another site's page.
                 WHERE id = ?1 AND version = ?2 AND removed_at IS NULL`)
       .bind(was.id, was.version, next.title, next.body, JSON.stringify(next.tags), JSON.stringify(next.subjects), now,
         next.url === undefined ? was.url : next.url, next.folderId === undefined ? was.folder_id : next.folderId, by),
@@ -298,7 +304,7 @@ export async function purgeRemoved(db: D1Database, before = isoIn(-KEEP_REMOVED_
     ).bind(before).all<{ id: string }>();
     if (rows.results.length === 0) break;
     const ids = JSON.stringify(rows.results.map((r) => r.id));
-    await db.batch(["content_subjects", "content_versions", "reports"].map((table) =>
+    await db.batch(["content_subjects", "content_versions", "reports", "reactions"].map((table) =>
       db.prepare(`DELETE FROM ${table} WHERE content_id IN (SELECT value FROM json_each(?1))`).bind(ids)));
     await db.prepare(`DELETE FROM content WHERE id IN (SELECT value FROM json_each(?1))`).bind(ids).run();
     purged += rows.results.length;

@@ -19,6 +19,7 @@ import { folders } from "./folders";
 import { groups } from "./groups";
 import { inspectImage } from "./image-format";
 import { deleteImages, fetchImage, imageUrl, listImages, purgeExpired, storeImage, type StoredImage } from "./images";
+import { purgeIcons } from "./link-icons";
 import { presenceSeconds, seen } from "./presence";
 
 const app = new Hono<AppEnv>();
@@ -204,6 +205,7 @@ export default {
     ctx.waitUntil((async () => {
       await purgeExpired(env.DB, env.IMAGES);
       await purgeRemoved(env.DB);
+      await purgeIcons(env.DB);
       await endBans(env.DB);
     })());
   },
