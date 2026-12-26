@@ -632,7 +632,7 @@ components:
         tags: { type: array, items: { type: string } }
         subjects: { type: array, items: { $ref: "#/components/schemas/Subject" } }
         url: { type: string, description: Needed for a link }
-        folderId: { type: [string, "null"], description: Left out, it stays where it is }
+        folderId: { type: [string, "null"], description: "Left out, it stays where it is" }
         version: { type: integer, description: The version this change was made from }
     Move:
       type: object
@@ -648,10 +648,10 @@ components:
       required: [id, parentId, name, position, documents, own, add, groups, sharedEdit, mayAdd]
       properties:
         id: { type: string }
-        parentId: { type: [string, "null"], description: Null directly under the root, where only admins may add }
+        parentId: { type: [string, "null"], description: "Null directly under the root, where only admins may add" }
         name: { type: string }
         position: { type: integer }
-        documents: { type: integer, description: How many are in it, not counting the folders inside }
+        documents: { type: integer, description: "How many are in it, not counting the folders inside" }
         own: { $ref: "#/components/schemas/FolderRules" }
         add: { $ref: "#/components/schemas/AddRule" }
         groups: { type: array, items: { $ref: "#/components/schemas/GroupName" } }
@@ -682,7 +682,7 @@ components:
         parentId: { type: [string, "null"] }
         position: { type: integer }
         add: { anyOf: [{ $ref: "#/components/schemas/AddRule" }, { type: "null" }] }
-        groups: { type: array, items: { type: string }, description: Group ids, when add is groups }
+        groups: { type: array, items: { type: string }, description: "Group ids, when add is groups" }
         sharedEdit: { type: [boolean, "null"] }
     FolderEdit:
       type: object

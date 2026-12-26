@@ -159,7 +159,7 @@ These need `Authorization: Bearer` with the server's `ADMIN_TOKEN`, or with the 
 
 It needs a Cloudflare account; the free plan is enough for a corporation. R2 asks for a card on file even on the free plan. Run these from a copy of this repository.
 
-1. Register an EVE application at [developers.eveonline.com](https://developers.eveonline.com/applications) with **no scopes** and the callback `http://localhost:5052/callback`, which is where EVE Console listens.
+1. Register an EVE application at [developers.eveonline.com](https://developers.eveonline.com/applications) with **no scopes** and the callback `http://localhost:5052/callback`, which is where EVE Console listens. ⚠️ It must be this server's own: EVE Console refuses a server that names an application another one uses.
 2. In `wrangler.jsonc`:
    - give it a `name` and routes of your own, or remove `routes` and set `workers_dev` to `true` for a free `workers.dev` address
    - put that address in `API_HOST` and `IMAGE_HOST`; the two may be the same
