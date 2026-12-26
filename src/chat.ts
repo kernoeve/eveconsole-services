@@ -22,7 +22,7 @@ import { inspectImage } from "./image-format";
 import { log } from "./log";
 import { inPace } from "./pace";
 import { isEmoji } from "./reactions";
-import { REPORT_REASONS, type ReportReason } from "./reports";
+import { REPORT_REASONS, waitingReports, type ReportReason } from "./reports";
 import { clean } from "./text";
 
 export const chat = new Hono<AppEnv>();
@@ -72,7 +72,7 @@ async function told(c: Context<AppEnv>, ch: ChannelRow, ...ids: (number | null)[
   const rows = await Promise.all(ids.filter((id) => id !== null).map((id) => message(c.env.DB, id)));
   const shown = await shownMessages(c.env.DB, rows.filter((r) => r !== null));
   let to: For = hearers(ch);
-  if ("characters" in to) {
+  if (typeof to === "object" && "characters" in to) {
     const theirs = await c.env.DB.prepare(`SELECT character_id AS id FROM characters WHERE character_id IN (SELECT value FROM json_each(?1)) AND chat_from < ?2`).bind(JSON.stringify(to.characters), Math.min(...shown.map((m) => m.id))).all<{ id: number }>();
     to = { characters: theirs.results.map((r) => r.id) };
   }
@@ -153,7 +153,7 @@ async function within(c: Context<AppEnv>): Promise<{ open: ChannelRow[]; directs
 /** Everything an app needs to draw its list, and where to go on from. */
 chat.get("/", requireKey, async (c) => {
   const s = await settings(c.env), who = await standingOf(c), reader = me(c);
-  const common = { seq: s.seq, settings: shownSettings(c.env, s), limits: chatLimits(c.env), admin: who.admin };
+  const common = { seq: s.seq, settings: shownSettings(c.env, s), limits: chatLimits(c.env), admin: who.admin, reports: who.admin ? await waitingReports(c.env.DB) : 0 };
   if (!s.enabled) return c.json({ ...common, channels: [], directs: [], online: null, threads: 0 });
 
   const { open, directs } = await within(c);
@@ -182,7 +182,7 @@ chat.get("/socket", requireKey, chatOn, async (c) => {
   if (c.req.header("Upgrade")?.toLowerCase() !== "websocket") return fail(c, 400, "bad_request", "This is a WebSocket.");
   const caller = c.get("caller"), was = await settings(c.env);
   const { open } = await within(c);
-  const answer = await connect(c.env, { id: caller.characterId, key: caller.keyHash, channels: open.map((ch) => ch.id), shows: showsOnline(c.env, was) });
+  const answer = await connect(c.env, { id: caller.characterId, key: caller.keyHash, channels: open.map((ch) => ch.id), shows: showsOnline(c.env, was), admin: (await standingOf(c)).admin });
   // ⚠️ A ban, or a change of who may read what, can fall between asking and connecting, and then the
   // word of it found nobody here.
   if (!await c.env.DB.prepare(`SELECT 1 FROM api_keys WHERE key_hash = ?1`).bind(caller.keyHash).first()) await endKeys(c.env, [caller.keyHash]);
@@ -555,6 +555,9 @@ async function seenBy(c: Context<AppEnv>, row: MessageRow, ch: ChannelRow) {
 }
 type Seen = Awaited<ReturnType<typeof seenBy>>;
 
+/** Says to the admins connected how many reported messages wait for a decision. */
+const tellWaiting = async (c: Context<AppEnv>): Promise<void> => tell(c.env, "admins", { type: "reports", reports: await waitingReports(c.env.DB) });
+
 chat.post("/messages/:id/report", requireKey, chatOn, async (c) => {
   const found = await reading(c);
   if (!found) return notFound(c);
@@ -570,6 +573,7 @@ chat.post("/messages/:id/report", requireKey, chatOn, async (c) => {
      WHERE ?7 > created_at`,   // Again only if it has been changed since.
   ).bind(row.id, me(c), sent.reason as ReportReason, typeof sent.note === "string" ? clean(sent.note).slice(0, 1000) : "",
     JSON.stringify(await seenBy(c, row, ch)), nowIso(), row.edited_at ?? "").run();
+  await tellWaiting(c);
   return c.json({ reported: true });
 });
 
@@ -605,6 +609,7 @@ chat.post("/reports/:id", requireAdmin, async (c) => {
     if (ch) await told(c, ch, row.id, row.thread_id);
   }
   await log(c, takeDown ? "chat-take-down" : "chat-dismiss", row?.author_id ?? null, String(id), `${closed.meta.changes} reports`);
+  await tellWaiting(c);
   return c.json({ decided: closed.meta.changes });
 });
 
