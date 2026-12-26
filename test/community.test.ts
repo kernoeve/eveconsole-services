@@ -431,6 +431,58 @@ describe("the admin's characters", () => {
   });
 });
 
+describe("reactions", () => {
+  const react = (key: string, id: string, emoji: unknown, on: unknown = true) => send(key, "PUT", `content/${id}/reactions`, { emoji, on });
+  const of = async (r: Response) => (await r.json<any>()).reactions;
+
+  it("are counted with who chose them, on comments and on documents, and taken back", async () => {
+    const a = await signedIn(16001), b = await signedIn(16002);
+    const subject = { kind: "type", id: 16000 };
+    const said = await comment(a, "Good.", subject);
+    expect(said.reactions).toEqual([]);
+    expect(await of(await react(a, said.id, "👍"))).toEqual([{ emoji: "👍", count: 1, who: ["Pilot 16001"], mine: true }]);
+    await react(b, said.id, "🎉");
+    // Said twice is still once, and the most chosen comes first.
+    await react(b, said.id, "🎉");
+    await react(a, said.id, "🎉");
+    expect((await read(b, "type:16000")).comments[0].reactions).toEqual([
+      { emoji: "🎉", count: 2, who: ["Pilot 16002", "Pilot 16001"], mine: true }, { emoji: "👍", count: 1, who: ["Pilot 16001"], mine: false }]);
+    expect(await of(await react(b, said.id, "👍", false))).toHaveLength(2);
+    expect(await of(await react(a, said.id, "👍", false))).toEqual([{ emoji: "🎉", count: 2, who: ["Pilot 16002", "Pilot 16001"], mine: true }]);
+    expect((await (await send(a, "PUT", `comments/${said.id}`, { body: "Better." })).json<any>()).reactions).toHaveLength(1);
+
+    const doc = await (await send(a, "POST", "documents", article())).json<any>();
+    await react(b, doc.id, "❤️");
+    const shown = await (await send(a, "GET", `documents/${doc.id}`)).json<any>();
+    expect([shown.version, shown.reactions]).toEqual([1, [{ emoji: "❤️", count: 1, who: ["Pilot 16002"], mine: false }]]);
+
+    // Somebody banned is not counted, and is again after; deleting all of one's own takes these too.
+    await admin("POST", "characters/16002/ban", { reason: "Spam", until: null });
+    expect((await (await send(a, "GET", `documents/${doc.id}`)).json<any>()).reactions).toEqual([]);
+    await admin("POST", "characters/16002/unban");
+    expect((await (await send(a, "GET", `documents/${doc.id}`)).json<any>()).reactions).toHaveLength(1);
+    await send(await signedIn(16002), "DELETE", "content/mine");
+    expect((await (await send(a, "GET", `documents/${doc.id}`)).json<any>()).reactions).toEqual([]);
+  });
+
+  it("are one emoji each, and only so many", async () => {
+    const key = await signedIn(16003);
+    const said = await comment(key, "Hm.", { kind: "type", id: 16001 });
+    for (const emoji of [undefined, "", "a", "7", "ok", "👍👍", "👍 ", "👍a", "1👍", "卐", "\u200d", "<b>", "👨‍👩‍👧‍👦".repeat(4)])
+      expect([emoji, ...await refusal(await react(key, said.id, emoji))]).toEqual([emoji, 400, "bad_reaction"]);
+    expect(await refusal(await react(key, said.id, "👍", "yes"))).toEqual([400, "bad_reaction"]);
+    expect(await refusal(await react(key, "0".repeat(32), "👍"))).toEqual([404, "not_found"]);
+    for (const emoji of ["👍🏽", "👨‍👩‍👧‍👦", "🇩🇰", "1️⃣", "☺️", "🏴󠁧󠁢󠁳󠁣󠁴󠁿"]) expect([emoji, (await react(key, said.id, emoji)).status]).toEqual([emoji, 200]);
+    const more = [..."😀😁😂😃😄😅😆😇😈😉😊😋😌😍"];
+    for (const emoji of more) expect((await react(key, said.id, emoji)).status).toBe(200);
+    expect(await refusal(await react(key, said.id, "😎"))).toEqual([400, "too_many_reactions"]);
+    const other = await comment(key, "Again.", { kind: "type", id: 16001 });
+    const answers = [];
+    for (const emoji of more.slice(0, 5)) answers.push((await react(key, other.id, emoji)).status);
+    expect(answers).toEqual([200, 200, 200, 429, 429]);
+  });
+});
+
 afterAll(() => {
   // The others are made by the other files.
   const here = DESCRIBED.filter((d) => !/\/v1\/(images|auth|me|server|folders|groups)|\/(folder|icon)$/.test(d));

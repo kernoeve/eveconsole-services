@@ -32,6 +32,7 @@ export interface Bindings {
   MAX_DOCUMENTS_PER_DAY: string;
   MAX_EDITS_PER_DAY: string;
   MAX_REPORTS_PER_DAY: string;
+  MAX_REACTIONS_PER_DAY: string;
   PRESENCE_SECONDS: string;
 }
 
@@ -61,6 +62,7 @@ export interface Limits {
   maxDocumentsPerDay: number;
   maxEditsPerDay: number;
   maxReportsPerDay: number;
+  maxReactionsPerDay: number;
 }
 
 export function limits(env: Bindings): Limits {
@@ -78,5 +80,6 @@ export function limits(env: Bindings): Limits {
     maxDocumentsPerDay: Number(env.MAX_DOCUMENTS_PER_DAY),
     maxEditsPerDay: Number(env.MAX_EDITS_PER_DAY),
     maxReportsPerDay: Number(env.MAX_REPORTS_PER_DAY),
+    maxReactionsPerDay: Number(env.MAX_REACTIONS_PER_DAY),
   };
 }

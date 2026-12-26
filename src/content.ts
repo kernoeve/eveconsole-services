@@ -4,6 +4,7 @@
 // Removed is a mark, not a delete: a report is still open when its author takes the text down. The
 // daily job deletes for good what an author removed 30 days ago.
 
+import type { Reaction } from "./reactions";
 import { randomHex } from "./crypto";
 import { decodeCursor, encodeCursor, isoIn, nowIso } from "./db";
 import type { Subject } from "./text";
@@ -40,7 +41,7 @@ const WHO = `JOIN characters c ON c.character_id = t.character_id LEFT JOIN char
 const FROM = `FROM content t ${WHO}`;
 
 /** A comment as the app is given it. */
-export const shownComment = (r: ContentRow, reader: number) => ({
+export const shownComment = (r: ContentRow, reader: number, reactions: Reaction[]) => ({
   id: r.id,
   subject: (JSON.parse(r.subjects) as Subject[])[0],
   author: { id: r.character_id, name: r.name },
@@ -49,6 +50,7 @@ export const shownComment = (r: ContentRow, reader: number) => ({
   editedAt: r.version > 1 ? r.updated_at : null,
   version: r.version,
   mine: r.character_id === reader,
+  reactions,
 });
 
 /** Whether a reader may change a piece. */
@@ -75,7 +77,8 @@ export const shownListed = (r: ContentRow, reader: number, mayEdit: MayEdit) => 
   mayEdit: mayEdit(r),
 });
 
-export const shownDocument = (r: ContentRow, reader: number, mayEdit: MayEdit) => ({ ...shownListed(r, reader, mayEdit), body: r.body });
+export const shownDocument = (r: ContentRow, reader: number, mayEdit: MayEdit, reactions: Reaction[]) =>
+  ({ ...shownListed(r, reader, mayEdit), body: r.body, reactions });
 
 export interface NewContent {
   type: ContentType;
@@ -301,7 +304,7 @@ export async function purgeRemoved(db: D1Database, before = isoIn(-KEEP_REMOVED_
     ).bind(before).all<{ id: string }>();
     if (rows.results.length === 0) break;
     const ids = JSON.stringify(rows.results.map((r) => r.id));
-    await db.batch(["content_subjects", "content_versions", "reports"].map((table) =>
+    await db.batch(["content_subjects", "content_versions", "reports", "reactions"].map((table) =>
       db.prepare(`DELETE FROM ${table} WHERE content_id IN (SELECT value FROM json_each(?1))`).bind(ids)));
     await db.prepare(`DELETE FROM content WHERE id IN (SELECT value FROM json_each(?1))`).bind(ids).run();
     purged += rows.results.length;

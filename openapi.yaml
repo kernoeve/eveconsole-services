@@ -327,6 +327,20 @@ paths:
         "401": { $ref: "#/components/responses/Refused" }
         "403": { $ref: "#/components/responses/Refused" }
         "502": { $ref: "#/components/responses/Refused" }
+  /v1/content/{id}/reactions:
+    parameters:
+      - { $ref: "#/components/parameters/id" }
+    put:
+      summary: Puts one emoji to a comment or a document, or takes the caller's own back
+      requestBody: { $ref: "#/components/requestBodies/ReactionSet" }
+      responses:
+        "200": { description: All of them as they are now, content: { application/json: { schema: { $ref: "#/components/schemas/Reactions" } } } }
+        "400": { $ref: "#/components/responses/Refused" }
+        "401": { $ref: "#/components/responses/Refused" }
+        "403": { $ref: "#/components/responses/Refused" }
+        "404": { $ref: "#/components/responses/Refused" }
+        "429": { $ref: "#/components/responses/Refused" }
+
   /v1/content/{id}/report:
     parameters:
       - { $ref: "#/components/parameters/id" }
@@ -359,6 +373,7 @@ components:
     CommentEdit: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/CommentEdit" } } } }
     NewDocument: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/NewDocument" } } } }
     DocumentEdit: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/DocumentEdit" } } } }
+    ReactionSet: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ReactionSet" } } } }
     LinkIcon: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/LinkIcon" } } } }
     Move: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/Move" } } } }
     NewFolder: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/NewFolder" } } } }
@@ -392,7 +407,7 @@ components:
       additionalProperties: false
     Limits:
       type: object
-      required: [maxImageBytes, maxStoredBytes, maxUploadsPerDay, maxExpiresInDays, maxCommentLength, maxCommentLinks, maxArticleLength, maxFitLength, maxLayoutLength, maxCommentsPerDay, maxDocumentsPerDay, maxEditsPerDay, maxReportsPerDay]
+      required: [maxImageBytes, maxStoredBytes, maxUploadsPerDay, maxExpiresInDays, maxCommentLength, maxCommentLinks, maxArticleLength, maxFitLength, maxLayoutLength, maxCommentsPerDay, maxDocumentsPerDay, maxEditsPerDay, maxReportsPerDay, maxReactionsPerDay]
       properties:
         maxImageBytes: { type: integer }
         maxStoredBytes: { type: integer }
@@ -407,6 +422,7 @@ components:
         maxDocumentsPerDay: { type: integer }
         maxEditsPerDay: { type: integer }
         maxReportsPerDay: { type: integer }
+        maxReactionsPerDay: { type: integer }
       additionalProperties: false
     Usage:
       type: object
@@ -544,7 +560,7 @@ components:
 
     Comment:
       type: object
-      required: [id, subject, author, body, createdAt, editedAt, version, mine]
+      required: [id, subject, author, body, createdAt, editedAt, version, mine, reactions]
       properties:
         id: { type: string }
         subject: { $ref: "#/components/schemas/Subject" }
@@ -554,6 +570,7 @@ components:
         editedAt: { type: [string, "null"] }
         version: { type: integer }
         mine: { type: boolean }
+        reactions: { type: array, items: { $ref: "#/components/schemas/Reaction" } }
       additionalProperties: false
     CommentPage:
       type: object
@@ -602,7 +619,7 @@ components:
       additionalProperties: false
     Document:
       type: object
-      required: [id, type, title, excerpt, url, icon, folderId, tags, subjects, author, createdAt, updatedAt, editedBy, version, mine, mayEdit, body]
+      required: [id, type, title, excerpt, url, icon, folderId, tags, subjects, author, createdAt, updatedAt, editedBy, version, mine, mayEdit, body, reactions]
       description: "body is Markdown for an article, EFT text for a fit, JSON for a layout, and a few plain words for a link"
       properties:
         id: { type: string }
@@ -622,6 +639,7 @@ components:
         mine: { type: boolean }
         mayEdit: { type: boolean }
         body: { type: string }
+        reactions: { type: array, items: { $ref: "#/components/schemas/Reaction" } }
       additionalProperties: false
     DocumentPage:
       type: object
@@ -653,6 +671,26 @@ components:
         url: { type: string, description: Needed for a link }
         folderId: { type: [string, "null"], description: "Left out, it stays where it is" }
         version: { type: integer, description: The version this change was made from }
+    Reaction:
+      type: object
+      required: [emoji, count, who, mine]
+      properties:
+        emoji: { type: string }
+        count: { type: integer }
+        who: { type: array, items: { type: string }, description: The names of the first 20 who chose it }
+        mine: { type: boolean }
+      additionalProperties: false
+    Reactions:
+      type: object
+      required: [reactions]
+      properties: { reactions: { type: array, items: { $ref: "#/components/schemas/Reaction" } } }
+      additionalProperties: false
+    ReactionSet:
+      type: object
+      required: [emoji, on]
+      properties:
+        emoji: { type: string, description: One emoji }
+        on: { type: boolean, description: True puts it there and false takes it back }
     LinkIcon:
       type: object
       required: [icon]

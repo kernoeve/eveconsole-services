@@ -75,6 +75,7 @@ A link is an article on another site: its address, a title and a few words. The 
 | `GET /v1/folders` | The whole tree, and what the caller may do in each |
 | `POST /v1/folders`, `PUT` and `DELETE /v1/folders/{id}` | Makes, changes and deletes a folder. Admins |
 | `GET`, `POST /v1/groups`, `PUT` and `DELETE /v1/groups/{id}` | The lists of who may sign in, who runs it, and who may add to a folder. Admins |
+| `PUT /v1/content/{id}/reactions` `{"emoji": "👍", "on": true}` | Puts an emoji to a comment or a document, or takes the character's own back. Answers `reactions` |
 | `POST /v1/content/{id}/report` | Puts somebody else's comment or document in the review queue |
 | `DELETE /v1/content/mine` | Removes everything the character has posted |
 
@@ -86,7 +87,7 @@ A refusal answers `{"error": "<code>", "message": "…"}`:
 
 | Status | Code | Meaning |
 |---|---|---|
-| 400 | `bad_request`, `bad_expiry`, `token_has_scopes`, `bad_subject`, `empty`, `too_long`, `too_many_links`, `no_title`, `bad_tags`, `not_a_fit`, `not_a_layout`, `outside_picture`, `own_content`, `bad_folder`, `bad_address`, `bad_icon` | The request is wrong |
+| 400 | `bad_request`, `bad_expiry`, `token_has_scopes`, `bad_subject`, `empty`, `too_long`, `too_many_links`, `no_title`, `bad_tags`, `not_a_fit`, `not_a_layout`, `outside_picture`, `own_content`, `bad_folder`, `bad_address`, `bad_icon`, `bad_reaction`, `too_many_reactions` | The request is wrong |
 | 401 | `not_signed_in`, `invalid_token` | Sign in, or sign in again |
 | 403 | `banned`, `not_member` | This character may not use the service |
 | 403 | `folder_closed`, `not_admin` | This character may not do that here |
@@ -107,7 +108,7 @@ Per character, set in `wrangler.jsonc`:
 - 100 MB held at once
 - 50 uploads a UTC day
 - 365 days at most before an image expires, which is also the default
-- 50 comments, 20 documents, 100 edits and 20 reports a UTC day
+- 50 comments, 20 documents, 100 edits, 300 reactions and 20 reports a UTC day
 - 2,000 characters and 3 links a comment; 50,000 characters an article
 
 On a server open to everyone, any EVE character may sign in, and characters are free to create, so signing in gives tracking rather than a gate. The limits and bans do that job.
