@@ -19,13 +19,13 @@ export interface ChannelRow {
   open_threads: number; slow_seconds: number; low_id: number | null; high_id: number | null; created_at: string; removed_at: string | null;
 }
 
-export interface Settings { seq: number; enabled: boolean; directs: boolean; showOnline: boolean | null; keepDays: number | null }
+export interface Settings { seq: number; rights: number; enabled: boolean; directs: boolean; showOnline: boolean | null; keepDays: number | null }
 
 export async function settings(env: Bindings): Promise<Settings> {
-  const r = (await env.DB.prepare(`SELECT seq, enabled, directs, show_online, keep_days FROM chat_state`)
-    .first<{ seq: number; enabled: number; directs: number; show_online: number | null; keep_days: number | null }>())!;
+  const r = (await env.DB.prepare(`SELECT seq, rights, enabled, directs, show_online, keep_days FROM chat_state`)
+    .first<{ seq: number; rights: number; enabled: number; directs: number; show_online: number | null; keep_days: number | null }>())!;
   // Without its live end there is no chat: a server put up before it existed, updated without it.
-  return { seq: r.seq, enabled: r.enabled === 1 && !!env.HUB, directs: r.directs === 1, showOnline: r.show_online === null ? null : r.show_online === 1, keepDays: r.keep_days };
+  return { seq: r.seq, rights: r.rights, enabled: r.enabled === 1 && !!env.HUB, directs: r.directs === 1, showOnline: r.show_online === null ? null : r.show_online === 1, keepDays: r.keep_days };
 }
 
 /** ⚠️ Who is connected says who is playing. A server open to everyone does not tell unless it was set to. */

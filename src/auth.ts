@@ -96,7 +96,8 @@ interface Ban { banned_at: string | null; banned_until: string | null }
 /** A ban holds until its end, when it has one. */
 const banActive = (b: Ban, now: string): boolean => b.banned_at !== null && (b.banned_until === null || b.banned_until > now);
 
-export type SignIn = { key: string } | "banned";
+/** ended: the keys that are good no longer, by their hashes. */
+export type SignIn = { key: string; ended: string[] } | "banned";
 
 /** The character is on file and holds a new key, or is refused. */
 export async function signIn(db: D1Database, who: VerifiedCharacter): Promise<SignIn> {
@@ -107,22 +108,27 @@ export async function signIn(db: D1Database, who: VerifiedCharacter): Promise<Si
   if (known && banActive(known, now)) return "banned";
 
   const key = `ecs_${randomHex(32)}`;
-  await db.batch([
+  const sold = `?2 <> '' AND EXISTS (SELECT 1 FROM characters WHERE character_id = ?1 AND owner_hash NOT IN ('', ?2))`;
+  const done = await db.batch<{ key_hash: string }>([
     // ⚠️ EVE gives a character another owner hash when it is sold, and a key never ends by itself:
     // without this the one who sold it could go on posting under its name. Before the new hash is kept.
-    db.prepare(`DELETE FROM api_keys WHERE character_id = ?1 AND ?2 <> ''
-                AND EXISTS (SELECT 1 FROM characters WHERE character_id = ?1 AND owner_hash NOT IN ('', ?2))`)
-      .bind(who.characterId, who.ownerHash),
+    db.prepare(`DELETE FROM api_keys WHERE character_id = ?1 AND ${sold} RETURNING key_hash`).bind(who.characterId, who.ownerHash),
+    // Nor may the one who bought it read what was written to them, or be told of their threads.
+    db.prepare(`DELETE FROM chat_follows WHERE character_id = ?1 AND ${sold}`).bind(who.characterId, who.ownerHash),
+    db.prepare(`INSERT INTO chat_reads (character_id, channel_id, read_id) SELECT ?1, id, (SELECT seq FROM chat_state) FROM chat_channels
+                WHERE kind = 'direct' AND (low_id = ?1 OR high_id = ?1) AND ${sold}
+                ON CONFLICT (character_id, channel_id) DO UPDATE SET read_id = excluded.read_id`).bind(who.characterId, who.ownerHash),
+    db.prepare(`UPDATE characters SET chat_from = (SELECT seq FROM chat_state) WHERE character_id = ?1 AND ${sold}`).bind(who.characterId, who.ownerHash),
     db.prepare(`INSERT INTO characters (character_id, name, owner_hash, first_seen, last_sign_in) VALUES (?1, ?2, ?3, ?4, ?4)
                 ON CONFLICT (character_id) DO UPDATE SET name = ?2, owner_hash = CASE ?3 WHEN '' THEN owner_hash ELSE ?3 END, last_sign_in = ?4`)
       .bind(who.characterId, who.name, who.ownerHash, now),
     db.prepare(`INSERT INTO api_keys (key_hash, character_id, created_at, last_used) VALUES (?1, ?2, ?3, ?3)`)
       .bind(await sha256Hex(key), who.characterId, now),
     db.prepare(`DELETE FROM api_keys WHERE character_id = ?1 AND key_hash NOT IN
-                (SELECT key_hash FROM api_keys WHERE character_id = ?1 ORDER BY created_at DESC, key_hash LIMIT ?2)`)
+                (SELECT key_hash FROM api_keys WHERE character_id = ?1 ORDER BY created_at DESC, key_hash LIMIT ?2) RETURNING key_hash`)
       .bind(who.characterId, MAX_KEYS_PER_CHARACTER),
   ]);
-  return { key };
+  return { key, ended: [done[0], done[done.length - 1]].flatMap((d) => d.results.map((r) => r.key_hash)) };
 }
 
 /** Finds who is calling by their key, or answers why not. */
@@ -134,9 +140,9 @@ async function identify(c: Context<AppEnv>): Promise<Response | null> {
 
   const keyHash = await sha256Hex(key);
   const row = await c.env.DB.prepare(
-    `SELECT k.character_id, k.last_used, c.name, c.banned_at, c.banned_until
+    `SELECT k.character_id, k.last_used, c.name, c.chat_from, c.banned_at, c.banned_until
      FROM api_keys k JOIN characters c ON c.character_id = k.character_id WHERE k.key_hash = ?1`,
-  ).bind(keyHash).first<{ character_id: number; last_used: string; name: string } & Ban>();
+  ).bind(keyHash).first<{ character_id: number; last_used: string; name: string; chat_from: number } & Ban>();
 
   if (!row) return c.json({ error: "not_signed_in", message: "This key is not valid. Sign in again." }, 401);
   const now = nowIso();
@@ -146,7 +152,7 @@ async function identify(c: Context<AppEnv>): Promise<Response | null> {
     await c.env.DB.prepare(`UPDATE api_keys SET last_used = ?2 WHERE key_hash = ?1`).bind(keyHash, now).run();
   }
 
-  c.set("caller", { characterId: row.character_id, characterName: row.name, keyHash });
+  c.set("caller", { characterId: row.character_id, characterName: row.name, keyHash, chatFrom: row.chat_from });
   // ⚠️ Asked on every call, not only at sign-in: a key never ends by itself, and who is a member
   // changes. The key is kept, so somebody who comes back does not have to sign in again.
   if (!openToAll(c.env) && !(await standingOf(c)).member)

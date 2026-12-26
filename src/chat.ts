@@ -9,10 +9,10 @@ import {
   channel, channelParts, channels, directBetween, hasBlocked, hearers, isDirect, MAX_CHANNELS, mayModerate, mayPost, mayRead, mutedUntil, openDirect,
   peerOf, rulesOf, saveChannel, settings, showsOnline, type ChannelRow, type Settings,
 } from "./chat-channels";
-import { connect, onlineNow, renewAll, tell } from "./chat-hub";
+import { connect, endKeys, onlineNow, renewAll, renewCharacter, tell, type For } from "./chat-hub";
 import { CHAT_IMAGE_ID, looseImages, serveChatImage, storeChatImage } from "./chat-images";
 import {
-  addMessage, callsEveryone, changesSince, editMessage, hasReacted, mentionsIn, message, messages, MOST_CHAT_REACTIONS, react, removeMessage,
+  addMessage, callsEveryone, changesSince, dropOwnImages, editMessage, hasReacted, mentionsIn, message, messages, MOST_CHAT_REACTIONS, react, removeMessage,
   shownMessages, type MessageRow, type Shown,
 } from "./chat-messages";
 import { countToday, isoIn, nowIso } from "./db";
@@ -20,6 +20,7 @@ import { limits, type AppEnv, type Bindings } from "./env";
 import { fail, pageSize, readCapped, readJson, secondsToNextUtcDay } from "./http";
 import { inspectImage } from "./image-format";
 import { log } from "./log";
+import { inPace } from "./pace";
 import { isEmoji } from "./reactions";
 import { REPORT_REASONS, type ReportReason } from "./reports";
 import { clean } from "./text";
@@ -30,7 +31,7 @@ const CHANNEL_ID = /^[0-9a-f]{32}$/;
 const CLIENT_ID = /^[\w-]{8,64}$/;
 const MAX_IMAGES = 10;
 const MAX_KEEP_DAYS = 36_500;
-const DIRECTS_PER_DAY = 50;
+const DIRECTS_PER_DAY = 50, EDITS_PER_DAY = 500, REACTIONS_PER_DAY = 500, READS_PER_DAY = 3000, BLOCKS_PER_DAY = 100, NAMED_PER_DAY = 500;
 const TOP_UNREAD = 100;
 
 const chatLimits = (env: Bindings) => ({
@@ -42,6 +43,10 @@ const me = (c: Context<AppEnv>): number => c.get("caller").characterId;
 const notFound = (c: Context<AppEnv>) => fail(c, 404, "not_found", "That is not there, or is not yours to see.");
 const overDay = (c: Context<AppEnv>, message: string) => { c.header("Retry-After", String(secondsToNextUtcDay())); return fail(c, 429, "daily_limit", message); };
 const messageId = (raw: string | undefined): number | null => (/^[1-9]\d{0,14}$/.test(raw ?? "") ? Number(raw) : null);
+
+const tooFast = (c: Context<AppEnv>, message = "That is a lot at once. Wait a minute.") => { c.header("Retry-After", "60"); return fail(c, 429, "too_fast", message); };
+/** ⚠️ Whoever had this character before was somebody else: what was written to them is not there. */
+const before = (c: Context<AppEnv>, ch: ChannelRow, id: number): boolean => isDirect(ch) && id <= c.get("caller").chatFrom;
 
 /** ⚠️ Before every call but an admin's: with chat off, nothing in it can be read or done. */
 const chatOn = async (c: Context<AppEnv>, next: () => Promise<void>) =>
@@ -59,16 +64,26 @@ async function reading(c: Context<AppEnv>, alsoRemoved = false): Promise<[Messag
   const row = id ? await message(c.env.DB, id) : null;
   if (!row || (row.removed_at && !alsoRemoved)) return null;
   const ch = await readable(c, row.channel_id);
-  return ch ? [row, ch] : null;
+  return ch && !before(c, ch, row.id) ? [row, ch] : null;
 }
 
 /** Tells a channel's readers how some messages are now, and answers with the first. */
 async function told(c: Context<AppEnv>, ch: ChannelRow, ...ids: (number | null)[]): Promise<Shown> {
   const rows = await Promise.all(ids.filter((id) => id !== null).map((id) => message(c.env.DB, id)));
   const shown = await shownMessages(c.env.DB, rows.filter((r) => r !== null));
-  await tell(c.env, hearers(ch), { type: "messages", messages: shown });
+  let to: For = hearers(ch);
+  if ("characters" in to) {
+    const theirs = await c.env.DB.prepare(`SELECT character_id AS id FROM characters WHERE character_id IN (?1, ?2) AND chat_from < ?3`).bind(...to.characters, Math.min(...shown.map((m) => m.id))).all<{ id: number }>();
+    to = { characters: theirs.results.map((r) => r.id) };
+  }
+  await tell(c.env, to, { type: "messages", messages: shown });
   return shown[0];
 }
+const asItIs = async (c: Context<AppEnv>, id: number): Promise<Shown> => (await shownMessages(c.env.DB, [(await message(c.env.DB, id))!]))[0];
+
+/** Whether somebody may write here, a reply that shows only in its thread apart. */
+const mayWrite = (c: Context<AppEnv>, ch: ChannelRow, who: Standing, shown: boolean): boolean => mayPost(ch, me(c), who) || (ch.open_threads === 1 && !shown);
+const readOnly = (c: Context<AppEnv>) => fail(c, 403, "read_only", "You may read this channel but not post in it.");
 
 /** Why the caller may not say anything in a channel just now. */
 async function silenced(c: Context<AppEnv>, ch: ChannelRow): Promise<Response | null> {
@@ -119,7 +134,8 @@ const shownChannel = (ch: ChannelRow, reader: number, who: Standing, counts: Cou
 interface DirectRow extends ChannelRow { peer: number; name_of: string; blocked: number; last_body: string | null }
 const DIRECTS = `SELECT h.*, p.character_id AS peer, p.name AS name_of,
     EXISTS (SELECT 1 FROM chat_blocks b WHERE b.character_id = ?1 AND b.blocked_id = p.character_id) AS blocked,
-    (SELECT substr(m.body, 1, 200) FROM chat_messages m WHERE m.channel_id = h.id AND m.shown = 1 AND m.removed_at IS NULL ORDER BY m.id DESC LIMIT 1) AS last_body
+    (SELECT substr(m.body, 1, 200) FROM chat_messages m WHERE m.channel_id = h.id AND m.shown = 1 AND m.removed_at IS NULL
+       AND m.id > (SELECT chat_from FROM characters WHERE character_id = ?1) ORDER BY m.id DESC LIMIT 1) AS last_body
   FROM chat_channels h JOIN characters p ON p.character_id = CASE h.low_id WHEN ?1 THEN h.high_id ELSE h.low_id END
   WHERE h.kind = 'direct' AND (h.low_id = ?1 OR h.high_id = ?1)`;
 const shownDirect = (d: DirectRow, counts: Counts) => ({ id: d.id, with: { id: d.peer, name: d.name_of }, blocked: d.blocked === 1, lastBody: d.last_body ?? "", ...counts });
@@ -156,7 +172,7 @@ chat.get("/", requireKey, async (c) => {
     ...common,
     channels: open.map((ch) => shownChannel(ch, reader, who, counts.get(ch.id)!)),
     // One nobody has written in yet is not a conversation.
-    directs: directs.filter((d) => counts.get(d.id)!.lastId > 0).map((d) => shownDirect(d, counts.get(d.id)!)),
+    directs: directs.filter((d) => counts.get(d.id)!.lastId > c.get("caller").chatFrom).map((d) => shownDirect(d, counts.get(d.id)!)),
     online,
     threads: threads.filter((t) => t.unread > 0).length,
   });
@@ -164,8 +180,14 @@ chat.get("/", requireKey, async (c) => {
 
 chat.get("/socket", requireKey, chatOn, async (c) => {
   if (c.req.header("Upgrade")?.toLowerCase() !== "websocket") return fail(c, 400, "bad_request", "This is a WebSocket.");
-  const { open } = await within(c), caller = c.get("caller");
-  return connect(c.env, { id: caller.characterId, key: caller.keyHash, channels: open.map((ch) => ch.id), shows: showsOnline(c.env, await settings(c.env)) });
+  const caller = c.get("caller"), was = await settings(c.env);
+  const { open } = await within(c);
+  const answer = await connect(c.env, { id: caller.characterId, key: caller.keyHash, channels: open.map((ch) => ch.id), shows: showsOnline(c.env, was) });
+  // ⚠️ A ban, or a change of who may read what, can fall between asking and connecting, and then the
+  // word of it found nobody here.
+  if (!await c.env.DB.prepare(`SELECT 1 FROM api_keys WHERE key_hash = ?1`).bind(caller.keyHash).first()) await endKeys(c.env, [caller.keyHash]);
+  else if ((await settings(c.env)).rights !== was.rights) await renewCharacter(c.env, caller.characterId);
+  return answer;
 });
 
 /** Everything that happened to messages since, for an app that was away. */
@@ -174,7 +196,7 @@ chat.get("/changes", requireKey, chatOn, async (c) => {
   if (!Number.isInteger(since) || since < 0) return fail(c, 400, "bad_request", "Send since: the seq you had.");
   const { seq } = await settings(c.env);
   const { open, directs } = await within(c);
-  const rows = await changesSince(c.env.DB, [...open, ...directs].map((x) => x.id), since);
+  const rows = await changesSince(c.env.DB, open.map((x) => x.id), directs.map((x) => x.id), c.get("caller").chatFrom, since);
   return c.json({ seq, tooMany: rows === null, messages: await shownMessages(c.env.DB, rows ?? []) });
 });
 
@@ -243,19 +265,20 @@ chat.get("/channels/:id/messages", requireKey, chatOn, async (c) => {
   const ch = await readable(c);
   if (!ch) return notFound(c);
   const asked = (name: string) => { const v = c.req.query(name); return v === undefined ? null : /^\d{1,15}$/.test(v) ? Number(v) : NaN; };
-  const thread = asked("thread"), before = asked("before"), after = asked("after");
-  if ([thread, before, after].some(Number.isNaN)) return fail(c, 400, "bad_request", "thread, before and after are each a message's id.");
+  const thread = asked("thread"), until = asked("before"), after = asked("after");
+  if ([thread, until, after].some(Number.isNaN)) return fail(c, 400, "bad_request", "thread, before and after are each a message's id.");
   const root = thread === null ? null : await message(c.env.DB, thread);
-  if (thread !== null && root?.channel_id !== ch.id) return notFound(c);
-  const page = await messages(c.env.DB, ch.id, { thread, before, after, limit: pageSize(c.req.query("limit"), 50, 100) });
+  if (thread !== null && (root?.channel_id !== ch.id || before(c, ch, thread))) return notFound(c);
+  const page = await messages(c.env.DB, ch.id, { thread, before: until, after, from: isDirect(ch) ? c.get("caller").chatFrom : 0, limit: pageSize(c.req.query("limit"), 50, 100) });
   const shown = await shownMessages(c.env.DB, [...(root ? [root] : []), ...page.rows]);
   return c.json({ root: root ? shown[0] : null, messages: root ? shown.slice(1) : shown, more: page.more });
 });
 
 chat.post("/channels/:id/messages", requireKey, chatOn, async (c) => {
+  // ⚠️ First: it can be sent as slowly as somebody likes, and what they may do is asked after it.
+  const sent = await readJson(c, 200_000);
   const ch = await readable(c), who = await standingOf(c);
   if (!ch) return notFound(c);
-  const sent = await readJson(c, 200_000);
   if (typeof sent?.clientId !== "string" || !CLIENT_ID.test(sent.clientId)) return fail(c, 400, "bad_request", "Send clientId: 8 to 64 letters and digits of your own, a new one for each message.");
   const images = sent.images ?? [];
   if (!Array.isArray(images) || images.length > MAX_IMAGES || !images.every((i) => typeof i === "string" && CHAT_IMAGE_ID.test(i)) || new Set(images).size !== images.length)
@@ -267,23 +290,25 @@ chat.post("/channels/:id/messages", requireKey, chatOn, async (c) => {
   if (sent.threadId !== undefined && sent.threadId !== null) {
     root = typeof sent.threadId === "number" && Number.isSafeInteger(sent.threadId) ? await message(c.env.DB, sent.threadId) : null;
     // ⚠️ A thread is one level: an answer to an answer goes under the message that began it.
-    if (!root || root.channel_id !== ch.id || root.thread_id !== null || root.removed_at) return notFound(c);
+    if (!root || root.channel_id !== ch.id || root.thread_id !== null || root.removed_at || before(c, ch, root.id)) return notFound(c);
   }
   const shown = root === null || sent.alsoInChannel === true;
-  if (!mayPost(ch, me(c), who) && !(ch.open_threads === 1 && !shown)) return fail(c, 403, "read_only", "You may read this channel but not post in it.");
+  if (!mayWrite(c, ch, who, shown)) return readOnly(c);
   const refused = await silenced(c, ch);
   if (refused) return refused;
 
   // One sent again because the answer was lost has its pictures already.
   const again = await c.env.DB.prepare(`SELECT id FROM chat_messages WHERE author_id = ?1 AND created_at > ?2 AND client_id = ?3`).bind(me(c), isoIn(-86_400_000), sent.clientId).first<{ id: number }>();
-  if (again) return c.json((await shownMessages(c.env.DB, [(await message(c.env.DB, again.id))!]))[0]);
+  if (again) return c.json(await asItIs(c, again.id));
   if (!await looseImages(c.env.DB, me(c), images as string[])) return fail(c, 400, "bad_image", "One of those pictures is not there any more. Upload it again.");
 
-  const cap = chatLimits(c.env), moderates = mayModerate(ch, who);
+  const cap = chatLimits(c.env), moderates = mayModerate(ch, who), mentions = await mentionsIn(c.env.DB, body, ch);
+  if (mentions.length > 0 && !await countToday(c.env.DB, me(c), "chat-named", NAMED_PER_DAY, mentions.length)) return overDay(c, `At most ${NAMED_PER_DAY} people named a day.`);
   const row = await addMessage(c.env.DB, {
-    channel: ch, author: me(c), clientId: sent.clientId, body, images: images as string[], threadId: root?.id ?? null, shown,
-    mentions: mentionsIn(body), everyone: moderates && callsEveryone(body),
+    channel: ch, author: me(c), key: c.get("caller").keyHash, clientId: sent.clientId, body, images: images as string[], threadId: root?.id ?? null, shown,
+    mentions, everyone: moderates && callsEveryone(body),
   }, { perMinute: cap.perMinute, perDay: cap.perDay, slowSeconds: moderates ? 0 : ch.slow_seconds });
+  if (row === "ended") return fail(c, 401, "not_signed_in", "This key is not valid. Sign in again.");
   if (row === "day") return overDay(c, `At most ${cap.perDay} messages a day.`);
   if (typeof row === "string") {
     c.header("Retry-After", String(row === "slow" ? ch.slow_seconds : 60));
@@ -293,19 +318,23 @@ chat.post("/channels/:id/messages", requireKey, chatOn, async (c) => {
 });
 
 chat.put("/messages/:id", requireKey, chatOn, async (c) => {
+  const text = (await readJson(c, 200_000))?.body;
   const found = await reading(c);
   if (!found || found[0].author_id !== me(c)) return notFound(c);
   const [row, ch] = found;
   const pictures = await c.env.DB.prepare(`SELECT 1 FROM chat_images WHERE message_id = ?1 LIMIT 1`).bind(row.id).first();
-  const body = bodyOf(c, (await readJson(c, 200_000))?.body, pictures === null);
+  const body = bodyOf(c, text, pictures === null), who = await standingOf(c);
   if (typeof body !== "string") return body;
+  if (!mayWrite(c, ch, who, row.shown === 1)) return readOnly(c);
   const refused = await silenced(c, ch);
   if (refused) return refused;
-  if (body !== row.body) {
-    const most = chatLimits(c.env).perDay;
-    if (!await countToday(c.env.DB, me(c), "chat-edit", most)) return overDay(c, `At most ${most} edits a day.`);
-    await editMessage(c.env.DB, row, body, mentionsIn(body), mayModerate(ch, await standingOf(c)) && callsEveryone(body));
-  }
+  // ⚠️ Nothing changed is nothing told: everybody who reads the channel would hear of it.
+  if (body === row.body) return c.json(await asItIs(c, row.id));
+  if (!inPace(me(c), "edit", 30)) return tooFast(c);
+  if (!await countToday(c.env.DB, me(c), "chat-edit", EDITS_PER_DAY)) return overDay(c, `At most ${EDITS_PER_DAY} edits a day.`);
+  const mentions = await mentionsIn(c.env.DB, body, ch);
+  if (mentions.length > 0 && !await countToday(c.env.DB, me(c), "chat-named", NAMED_PER_DAY, mentions.length)) return overDay(c, `At most ${NAMED_PER_DAY} people named a day.`);
+  await editMessage(c.env.DB, c.get("caller").keyHash, row, body, mentions, mayModerate(ch, who) && callsEveryone(body));
   return c.json(await told(c, ch, row.id));
 });
 
@@ -315,7 +344,8 @@ chat.delete("/messages/:id", requireKey, chatOn, async (c) => {
   const [row, ch] = found, own = row.author_id === me(c);
   if (!own && !mayModerate(ch, await standingOf(c))) return fail(c, 403, "not_moderator", "Only a moderator of this channel can do that.");
   await removeMessage(c.env.DB, row, own ? "author" : "moderator");
-  if (!own) await log(c, "chat-remove", row.author_id, String(row.id), ch.name);
+  if (own) await dropOwnImages(c.env.DB, c.env.IMAGES, me(c), row.id);
+  else await log(c, "chat-remove", row.author_id, String(row.id), ch.name);
   await told(c, ch, row.id, row.thread_id);
   return c.json({ removed: 1 });
 });
@@ -325,24 +355,31 @@ chat.put("/messages/:id/reactions", requireKey, chatOn, async (c) => {
   if (!found) return notFound(c);
   const [row, ch] = found, sent = await readJson(c, 1000);
   if (!isEmoji(sent?.emoji) || typeof sent.on !== "boolean") return fail(c, 400, "bad_reaction", "Send emoji, which is one emoji, and on.");
-  if (await hasReacted(c.env.DB, row.id, me(c), sent.emoji) !== sent.on) {
-    if (sent.on) {
-      const refused = await silenced(c, ch);
-      if (refused) return refused;
-    }
-    const most = chatLimits(c.env).perDay;
-    if (!await countToday(c.env.DB, me(c), "chat-reaction", most)) return overDay(c, `At most ${most} reactions a day.`);
-    if (!await react(c.env.DB, row.id, me(c), sent.emoji, sent.on) && sent.on) return fail(c, 400, "too_many_reactions", `At most ${MOST_CHAT_REACTIONS} reactions to one message.`);
+  if (await hasReacted(c.env.DB, row.id, me(c), sent.emoji) === sent.on) return c.json(await asItIs(c, row.id));
+  if (sent.on) {
+    const refused = await silenced(c, ch);
+    if (refused) return refused;
   }
+  if (!inPace(me(c), "reaction", 60)) return tooFast(c);
+  if (!await countToday(c.env.DB, me(c), "chat-reaction", REACTIONS_PER_DAY)) return overDay(c, `At most ${REACTIONS_PER_DAY} reactions a day.`);
+  if (!await react(c.env.DB, row.id, me(c), sent.emoji, sent.on) && sent.on) return fail(c, 400, "too_many_reactions", `At most ${MOST_CHAT_REACTIONS} reactions to one message.`);
   return c.json(await told(c, ch, row.id));
 });
 
 // ── What has been read, and who is writing ───────────────────────────────────
 
+/** Why no more can be marked read just now. ⚠️ Each is a row written, which D1 meters. */
+async function readTooOften(c: Context<AppEnv>): Promise<Response | null> {
+  if (!inPace(me(c), "read", 120)) return tooFast(c);
+  return await countToday(c.env.DB, me(c), "chat-read", READS_PER_DAY) ? null : overDay(c, `Marked read at most ${READS_PER_DAY} times a day.`);
+}
+
 chat.put("/channels/:id/read", requireKey, chatOn, async (c) => {
   const ch = await readable(c), at = (await readJson(c, 1000))?.messageId;
   if (!ch) return notFound(c);
   if (typeof at !== "number" || !Number.isSafeInteger(at) || at < 0) return fail(c, 400, "bad_request", "Send messageId: the last one read.");
+  const refused = await readTooOften(c);
+  if (refused) return refused;
   // ⚠️ Forwards only: two of somebody's apps at once must not undo each other.
   const moved = await c.env.DB.prepare(
     `INSERT INTO chat_reads (character_id, channel_id, read_id) VALUES (?1, ?2, MIN(?3, (SELECT seq FROM chat_state)))
@@ -357,6 +394,8 @@ chat.put("/messages/:id/read", requireKey, chatOn, async (c) => {
   const found = await reading(c, true), at = (await readJson(c, 1000))?.messageId;
   if (!found) return notFound(c);
   if (typeof at !== "number" || !Number.isSafeInteger(at) || at < 0) return fail(c, 400, "bad_request", "Send messageId: the last one read.");
+  const refused = await readTooOften(c);
+  if (refused) return refused;
   const moved = await c.env.DB.prepare(`UPDATE chat_follows SET read_id = ?3 WHERE character_id = ?1 AND thread_id = ?2 AND read_id < ?3`).bind(me(c), found[0].id, at).run();
   if (moved.meta.changes > 0) await tell(c.env, { characters: [me(c)] }, { type: "read", channelId: found[1].id, threadId: found[0].id, readId: at });
   return c.json({ readId: at });
@@ -384,8 +423,8 @@ chat.post("/channels/:id/typing", requireKey, chatOn, async (c) => {
   if (!ch) return notFound(c);
   const thread = (await readJson(c, 1000))?.threadId;
   const caller = c.get("caller");
-  // Not to somebody who has blocked them, and said as if it were.
-  if (!await silenced(c, ch))
+  // Not to somebody who has blocked them, and said as if it were. The same when they may not write here, or say it too often.
+  if (inPace(me(c), "typing", 30) && mayWrite(c, ch, await standingOf(c), typeof thread !== "number") && !await silenced(c, ch))
     await tell(c.env, hearers(ch), { type: "typing", channelId: ch.id, threadId: typeof thread === "number" ? thread : null, character: { id: caller.characterId, name: caller.characterName } });
   return c.json({ told: true });
 });
@@ -432,6 +471,7 @@ chat.put("/blocks/:id", requireKey, chatOn, async (c) => {
   const on = (await readJson(c, 1000))?.on;
   if (!other || other.id === me(c)) return notFound(c);
   if (typeof on !== "boolean") return fail(c, 400, "bad_request", "Send on.");
+  if (!await countToday(c.env.DB, me(c), "chat-block", BLOCKS_PER_DAY)) return overDay(c, `At most ${BLOCKS_PER_DAY} changes a day.`);
   await (on
     ? c.env.DB.prepare(`INSERT OR IGNORE INTO chat_blocks (character_id, blocked_id, created_at) VALUES (?1, ?2, ?3)`).bind(me(c), other.id, nowIso())
     : c.env.DB.prepare(`DELETE FROM chat_blocks WHERE character_id = ?1 AND blocked_id = ?2`).bind(me(c), other.id)).run();
@@ -453,13 +493,15 @@ chat.post("/images", requireKey, chatOn, async (c) => {
   return c.json(kept, 201);
 });
 
+const itsReader = async (c: Context<AppEnv>, channelId: string, id: number): Promise<boolean> => { const ch = await readable(c, channelId); return ch !== null && !before(c, ch, id); };
+
 chat.get("/images/:id", requireKey, chatOn, async (c) => {
   const id = c.req.param("id");
   const row = CHAT_IMAGE_ID.test(id)
     ? await c.env.DB.prepare(`SELECT i.character_id, i.message_id, m.channel_id, m.removed_at FROM chat_images i LEFT JOIN chat_messages m ON m.id = i.message_id WHERE i.id = ?1`)
       .bind(id).first<{ character_id: number; message_id: number | null; channel_id: string | null; removed_at: string | null }>() : null;
   if (!row) return notFound(c);
-  const may = row.message_id === null ? row.character_id === me(c) : row.channel_id !== null && !row.removed_at && await readable(c, row.channel_id) !== null;
+  const may = row.message_id === null ? row.character_id === me(c) : row.channel_id !== null && !row.removed_at && await itsReader(c, row.channel_id, row.message_id);
   return (may ? await serveChatImage(c.env.IMAGES, id) : null) ?? notFound(c);
 });
 
@@ -473,6 +515,8 @@ chat.put("/mutes", requireKey, chatOn, async (c) => {
   const ch = typeof sent.channelId === "string" ? await readable(c, sent.channelId) : null;
   if (sent.channelId !== null && !ch) return notFound(c);
   if (ch ? !mayModerate(ch, who) : !who.admin) return fail(c, 403, "not_moderator", "Only a moderator of this channel can do that.");
+  // Whoever stopped them meant it.
+  if (other.id === me(c) && !who.admin) return fail(c, 403, "not_moderator", "Another moderator has to decide that.");
   const minutes = sent.minutes;
   if (minutes !== null && !(typeof minutes === "number" && Number.isInteger(minutes) && minutes >= 0 && minutes <= 525_600))
     return fail(c, 400, "bad_request", "Send minutes: up to a year, null for good, or 0 to let them post again.");
@@ -502,7 +546,7 @@ async function mutes(c: Context<AppEnv>) {
 
 /** What a report shows: the message, what it said before, and the five before it in the same place. */
 async function seenBy(c: Context<AppEnv>, row: MessageRow, ch: ChannelRow) {
-  const before = (await messages(c.env.DB, ch.id, { thread: row.thread_id, before: row.id, limit: 5 })).rows;
+  const before = (await messages(c.env.DB, ch.id, { thread: row.thread_id, before: row.id, from: isDirect(ch) ? c.get("caller").chatFrom : 0, limit: 5 })).rows;
   const shown = await shownMessages(c.env.DB, [...before, row]);
   const versions = await c.env.DB.prepare(`SELECT body, replaced_at AS replacedAt FROM chat_versions WHERE message_id = ?1 ORDER BY replaced_at`).bind(row.id).all<{ body: string; replacedAt: string }>();
   const line = (m: Shown) => ({ id: m.id, author: m.author, body: m.body, images: m.images, createdAt: m.createdAt });

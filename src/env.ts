@@ -48,6 +48,8 @@ export interface Caller {
   characterId: number;
   characterName: string;
   keyHash: string;
+  /** Direct messages up to this one were to whoever had the character before. */
+  chatFrom: number;
 }
 
 export interface AppEnv {

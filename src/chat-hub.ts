@@ -6,8 +6,8 @@
 // process (node/hub.mjs).
 //
 // ⚠️ A connection remembers which channels it may read from when it was made, and for an hour at most.
-// After that it is ended instead of being given anything, and the app connects again: somebody who has
-// left a corporation hears no more of it within the hour, as with every other call.
+// After that it is ended instead of being given anything, and the app connects again. EVE's word on who
+// is in which corporation is up to an hour old by then, so somebody who has left one may hear it for two.
 
 import type { Bindings } from "./env";
 
@@ -34,7 +34,7 @@ export const ENDED = 4003;
 
 type Order =
   | { do: "tell"; to: For; event: object }
-  | { do: "renew" }
+  | { do: "renew"; character?: number }
   | { do: "end"; characters?: number[]; keys?: string[] }
   | { do: "online" };
 
@@ -50,7 +50,7 @@ export class ChatHub {
     const order = await request.json<Order>();
     switch (order.do) {
       case "tell": this.tell(order.to, order.event); break;
-      case "renew": for (const ws of this.ctx.getWebSockets()) this.close(ws, RENEW, "renew"); break;
+      case "renew": for (const ws of this.ctx.getWebSockets(order.character === undefined ? undefined : String(order.character))) this.close(ws, RENEW, "renew"); break;
       case "end":
         for (const ws of this.ctx.getWebSockets()) {
           const who = this.who(ws);
@@ -131,9 +131,16 @@ async function quietly(env: Bindings, what: Order): Promise<void> {
 
 export const tell = (env: Bindings, to: For, event: object): Promise<void> => quietly(env, { do: "tell", to, event });
 /** What somebody may read has changed, so everybody connects again. */
-export const renewAll = (env: Bindings): Promise<void> => quietly(env, { do: "renew" });
+export async function renewAll(env: Bindings): Promise<void> {
+  // ⚠️ Before the word goes out: whoever is connecting just now finds by this that they were let in by the old rules.
+  await env.DB.prepare(`UPDATE chat_state SET rights = rights + 1`).run();
+  await quietly(env, { do: "renew" });
+}
+export const renewCharacter = (env: Bindings, id: number): Promise<void> => quietly(env, { do: "renew", character: id });
+/** Many messages have changed at once: everybody asks which, for themselves. */
+export const tellChanged = (env: Bindings): Promise<void> => tell(env, "all", { type: "changed" });
 export const endCharacter = (env: Bindings, id: number): Promise<void> => quietly(env, { do: "end", characters: [id] });
-export const endKey = (env: Bindings, keyHash: string): Promise<void> => quietly(env, { do: "end", keys: [keyHash] });
+export const endKeys = async (env: Bindings, keys: string[]): Promise<void> => { if (keys.length > 0) await quietly(env, { do: "end", keys }); };
 
 export async function onlineNow(env: Bindings): Promise<number[]> {
   try { return await (await order(env, { do: "online" })).json<number[]>(); } catch (e) { console.error("chat hub:", e); return []; }

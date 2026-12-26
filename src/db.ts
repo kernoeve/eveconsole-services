@@ -46,10 +46,10 @@ export async function usage(db: D1Database, characterId: number, now = nowIso())
 
 /** Counts one more of something today, or says the day's limit is reached. One conditional
  *  statement, so two at once cannot both slip past. */
-export async function countToday(db: D1Database, characterId: number, what: string, most: number): Promise<boolean> {
+export async function countToday(db: D1Database, characterId: number, what: string, most: number, times = 1): Promise<boolean> {
   const counted = await db.prepare(
-    `INSERT INTO post_days (character_id, day, what, count) SELECT ?1, ?2, ?3, 1 WHERE ?4 > 0
-     ON CONFLICT (character_id, day, what) DO UPDATE SET count = count + 1 WHERE count < ?4`,
-  ).bind(characterId, dayOf(nowIso()), what, most).run();
+    `INSERT INTO post_days (character_id, day, what, count) SELECT ?1, ?2, ?3, ?5 WHERE ?4 >= ?5
+     ON CONFLICT (character_id, day, what) DO UPDATE SET count = count + ?5 WHERE count + ?5 <= ?4`,
+  ).bind(characterId, dayOf(nowIso()), what, most, times).run();
   return counted.meta.changes > 0;
 }

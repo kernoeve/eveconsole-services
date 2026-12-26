@@ -22,9 +22,16 @@ const SEQ = `(SELECT seq FROM chat_state)`;
 /** Somebody named in a message, as its text has them: <@id>. */
 const MENTION = /<@(\d{1,15})>/g;
 const EVERYONE = "<!everyone>";
-const MOST_MENTIONS = 50;
+const MOST_MENTIONS = 20;
 
-export const mentionsIn = (body: string): number[] => [...new Set([...body.matchAll(MENTION)].map((m) => Number(m[1])))].slice(0, MOST_MENTIONS);
+/** Whom a message calls. ⚠️ Only who is here: each is rows written, and anybody can type numbers. */
+export async function mentionsIn(db: D1Database, body: string, ch: ChannelRow): Promise<number[]> {
+  const ids = [...new Set([...body.matchAll(MENTION)].map((m) => Number(m[1])))].slice(0, MOST_MENTIONS);
+  if (ids.length === 0) return ids;
+  if (ch.kind === "direct") return ids.filter((id) => id === ch.low_id || id === ch.high_id);
+  const here = await db.prepare(`SELECT character_id AS id FROM characters WHERE character_id IN (SELECT value FROM json_each(?1)) AND name <> '' AND banned_at IS NULL`).bind(JSON.stringify(ids)).all<{ id: number }>();
+  return ids.filter((id) => here.results.some((r) => r.id === id));
+}
 export const callsEveryone = (body: string): boolean => body.includes(EVERYONE);
 
 export const message = (db: D1Database, id: number): Promise<MessageRow | null> => db.prepare(`${SELECT} WHERE m.id = ?1`).bind(id).first<MessageRow>();
@@ -66,7 +73,7 @@ export async function shownMessages(db: D1Database, rows: MessageRow[]) {
 export type Shown = Awaited<ReturnType<typeof shownMessages>>[number];
 
 export interface NewMessage {
-  channel: ChannelRow; author: number; clientId: string; body: string; images: string[]; threadId: number | null; shown: boolean; mentions: number[]; everyone: boolean;
+  channel: ChannelRow; author: number; key: string; clientId: string; body: string; images: string[]; threadId: number | null; shown: boolean; mentions: number[]; everyone: boolean;
 }
 export interface Pace { perMinute: number; perDay: number; slowSeconds: number }
 
@@ -74,7 +81,7 @@ export interface Pace { perMinute: number; perDay: number; slowSeconds: number }
  * Keeps a message, unless it is already here or its author has said too much. The limits are in the
  * one statement that keeps it, so two at once cannot both slip past.
  */
-export async function addMessage(db: D1Database, m: NewMessage, pace: Pace): Promise<MessageRow | "minute" | "day" | "slow"> {
+export async function addMessage(db: D1Database, m: NewMessage, pace: Pace): Promise<MessageRow | "minute" | "day" | "slow" | "ended"> {
   const now = nowIso();
   // What follows from a message happens only if it was kept: then, and only then, it has the newest seq.
   const kept = `EXISTS (SELECT 1 FROM chat_messages WHERE id = ${SEQ})`;
@@ -86,9 +93,11 @@ export async function addMessage(db: D1Database, m: NewMessage, pace: Pace): Pro
        WHERE NOT EXISTS (SELECT 1 FROM chat_messages WHERE author_id = ?4 AND created_at > ?10 AND client_id = ?5)
          AND (SELECT COUNT(*) FROM chat_messages WHERE author_id = ?4 AND created_at > ?11) < ?12
          AND (SELECT COUNT(*) FROM chat_messages WHERE author_id = ?4 AND created_at > ?10) < ?13
-         AND NOT EXISTS (SELECT 1 FROM chat_messages WHERE author_id = ?4 AND created_at > ?14 AND channel_id = ?1)`,
+         AND NOT EXISTS (SELECT 1 FROM chat_messages WHERE author_id = ?4 AND created_at > ?14 AND channel_id = ?1)
+         -- ⚠️ Asked again here: a call can be held open while its caller is banned.
+         AND EXISTS (SELECT 1 FROM api_keys WHERE key_hash = ?15)`,
     ).bind(m.channel.id, m.threadId, m.shown ? 1 : 0, m.author, m.clientId, m.body, JSON.stringify(m.mentions), m.everyone ? 1 : 0, now,
-      isoIn(-86_400_000), isoIn(-60_000), pace.perMinute, pace.perDay, pace.slowSeconds > 0 ? isoIn(-pace.slowSeconds * 1000) : "9999"),
+      isoIn(-86_400_000), isoIn(-60_000), pace.perMinute, pace.perDay, pace.slowSeconds > 0 ? isoIn(-pace.slowSeconds * 1000) : "9999", m.key),
     db.prepare(`UPDATE chat_images SET message_id = ${SEQ}, place = (SELECT key FROM json_each(?1) WHERE value = chat_images.id)
                 WHERE id IN (SELECT value FROM json_each(?1)) AND character_id = ?2 AND message_id IS NULL AND ${kept}`).bind(JSON.stringify(m.images), m.author),
     db.prepare(`INSERT INTO chat_mentions (character_id, channel_id, message_id) SELECT value, ?1, ${SEQ} FROM json_each(?2) WHERE value <> ?3 AND ${kept}`)
@@ -106,45 +115,46 @@ export async function addMessage(db: D1Database, m: NewMessage, pace: Pace): Pro
 
   const row = await db.prepare(`${SELECT} WHERE m.author_id = ?1 AND m.created_at > ?2 AND m.client_id = ?3`).bind(m.author, isoIn(-86_460_000), m.clientId).first<MessageRow>();
   if (row) return row;
+  if (!await db.prepare(`SELECT 1 FROM api_keys WHERE key_hash = ?1`).bind(m.key).first()) return "ended";
   const said = (await db.prepare(
     `SELECT COUNT(*) AS day, COALESCE(SUM(created_at > ?3), 0) AS minute FROM chat_messages WHERE author_id = ?1 AND created_at > ?2`,
   ).bind(m.author, isoIn(-86_400_000), isoIn(-60_000)).first<{ day: number; minute: number }>())!;
   return said.day >= pace.perDay ? "day" : said.minute >= pace.perMinute ? "minute" : "slow";
 }
 
-export interface Range { thread?: number | null; before?: number | null; after?: number | null; limit: number }
+export interface Range { thread?: number | null; before?: number | null; after?: number | null; from?: number; limit: number }
 
 /** A stretch of a channel, or of one thread, oldest first: its end, or what is before or after a message. */
 export async function messages(db: D1Database, channelId: string, r: Range): Promise<{ rows: MessageRow[]; more: boolean }> {
   const where = r.thread ? `m.thread_id = ?1` : `m.channel_id = ?1 AND m.shown = 1`;
   const up = r.after !== null && r.after !== undefined;
   const found = await db.prepare(
-    `${SELECT} WHERE ${where} AND ${up ? "m.id > ?2" : "m.id < ?2"} AND (m.removed_at IS NULL OR m.reply_count > 0 OR m.removed_by <> 'author')
+    `${SELECT} WHERE ${where} AND ${up ? "m.id > ?2" : "m.id < ?2"} AND m.id > ?4 AND (m.removed_at IS NULL OR m.reply_count > 0 OR m.removed_by <> 'author')
      ORDER BY m.id ${up ? "ASC" : "DESC"} LIMIT ?3`,
-  ).bind(r.thread ?? channelId, up ? r.after! : r.before ?? Number.MAX_SAFE_INTEGER, r.limit + 1).all<MessageRow>();
+  ).bind(r.thread ?? channelId, up ? r.after! : r.before ?? Number.MAX_SAFE_INTEGER, r.limit + 1, r.from ?? 0).all<MessageRow>();
   const rows = found.results.slice(0, r.limit);
   return { rows: up ? rows : rows.reverse(), more: found.results.length > r.limit };
 }
 
 const MOST_CHANGES = 500;
 
-/** Whatever happened to messages in these channels since, or null when it is more than is worth sending. */
-export async function changesSince(db: D1Database, channelIds: string[], seq: number): Promise<MessageRow[] | null> {
+/** Whatever happened to messages in these since, or null when it is more than is worth sending. from: see chat_from. */
+export async function changesSince(db: D1Database, channelIds: string[], directIds: string[], from: number, seq: number): Promise<MessageRow[] | null> {
   const rows = await db.prepare(
-    `${SELECT} WHERE m.changed > ?1 AND m.channel_id IN (SELECT value FROM json_each(?2)) ORDER BY m.changed, m.id LIMIT ?3`,
-  ).bind(seq, JSON.stringify(channelIds), MOST_CHANGES + 1).all<MessageRow>();
+    `${SELECT} WHERE m.changed > ?1 AND (m.channel_id IN (SELECT value FROM json_each(?2)) OR m.id > ?4 AND m.channel_id IN (SELECT value FROM json_each(?5))) ORDER BY m.changed, m.id LIMIT ?3`,
+  ).bind(seq, JSON.stringify(channelIds), MOST_CHANGES + 1, from, JSON.stringify(directIds)).all<MessageRow>();
   return rows.results.length > MOST_CHANGES ? null : rows.results;
 }
 
-export async function editMessage(db: D1Database, was: MessageRow, body: string, mentions: number[], everyone: boolean): Promise<void> {
-  const now = nowIso();
+export async function editMessage(db: D1Database, key: string, was: MessageRow, body: string, mentions: number[], everyone: boolean): Promise<void> {
+  const now = nowIso(), may = `removed_at IS NULL AND EXISTS (SELECT 1 FROM api_keys WHERE key_hash = ?3)`, done = `EXISTS (SELECT 1 FROM chat_messages WHERE id = ?1 AND changed = ${SEQ})`;
   await db.batch([
     db.prepare(NEXT),
-    db.prepare(`INSERT OR IGNORE INTO chat_versions (message_id, replaced_at, body) SELECT id, ?2, body FROM chat_messages WHERE id = ?1 AND removed_at IS NULL`).bind(was.id, now),
-    db.prepare(`UPDATE chat_messages SET body = ?2, mentions = ?3, everyone = ?4, edited_at = ?5, changed = ${SEQ} WHERE id = ?1 AND removed_at IS NULL`)
-      .bind(was.id, body, JSON.stringify(mentions), everyone ? 1 : 0, now),
-    db.prepare(`DELETE FROM chat_mentions WHERE message_id = ?1`).bind(was.id),
-    db.prepare(`INSERT INTO chat_mentions (character_id, channel_id, message_id) SELECT value, ?2, ?1 FROM json_each(?3) WHERE value <> ?4`)
+    db.prepare(`INSERT OR IGNORE INTO chat_versions (message_id, replaced_at, body) SELECT id, ?2, body FROM chat_messages WHERE id = ?1 AND ${may}`).bind(was.id, now, key),
+    db.prepare(`UPDATE chat_messages SET body = ?2, mentions = ?4, everyone = ?5, edited_at = ?6, changed = ${SEQ} WHERE id = ?1 AND ${may}`)
+      .bind(was.id, body, key, JSON.stringify(mentions), everyone ? 1 : 0, now),
+    db.prepare(`DELETE FROM chat_mentions WHERE message_id = ?1 AND ${done}`).bind(was.id),
+    db.prepare(`INSERT INTO chat_mentions (character_id, channel_id, message_id) SELECT value, ?2, ?1 FROM json_each(?3) WHERE value <> ?4 AND ${done}`)
       .bind(was.id, was.channel_id, JSON.stringify(mentions), was.author_id),
   ]);
 }
@@ -158,6 +168,33 @@ export async function removeMessage(db: D1Database, was: MessageRow, by: ChatRem
     db.prepare(`UPDATE chat_messages SET removed_at = ?2, removed_by = ?3, changed = ${SEQ} WHERE id = ?1 AND (removed_at IS NULL OR ?3 = 'admin')`).bind(was.id, nowIso(), by),
     db.prepare(`DELETE FROM chat_mentions WHERE message_id = ?1`).bind(was.id),
   ]);
+}
+
+const REPORTED = `EXISTS (SELECT 1 FROM chat_reports r WHERE r.message_id = m.id AND r.state = 'open')`;
+
+/** The pictures in what somebody has taken down themself go at once, and leave them the room, unless it is reported. */
+export async function dropOwnImages(db: D1Database, bucket: R2Bucket, characterId: number, messageId: number | null = null): Promise<void> {
+  const found = await db.prepare(
+    `SELECT i.id FROM chat_images i JOIN chat_messages m ON m.id = i.message_id
+     WHERE i.character_id = ?1 AND (?2 IS NULL OR i.message_id = ?2) AND m.removed_by = 'author' AND NOT ${REPORTED} LIMIT 5000`,
+  ).bind(characterId, messageId).all<{ id: string }>();
+  await dropImages(db, bucket, found.results.map((i) => i.id));
+}
+
+/** Everything somebody has said and put to messages, taken down as by themself. */
+export async function forgetAllOf(db: D1Database, bucket: R2Bucket, characterId: number): Promise<number> {
+  const done = await db.batch([
+    db.prepare(NEXT),
+    db.prepare(`UPDATE chat_messages SET changed = ${SEQ} WHERE id IN (SELECT message_id FROM chat_reactions WHERE character_id = ?1)`).bind(characterId),
+    db.prepare(`DELETE FROM chat_reactions WHERE character_id = ?1`).bind(characterId),
+    db.prepare(`UPDATE chat_messages AS t SET changed = ${SEQ},
+                  reply_count = MAX(0, reply_count - (SELECT COUNT(*) FROM chat_messages r WHERE r.thread_id = t.id AND r.author_id = ?1 AND r.removed_at IS NULL))
+                WHERE id IN (SELECT thread_id FROM chat_messages WHERE author_id = ?1 AND thread_id IS NOT NULL AND removed_at IS NULL)`).bind(characterId),
+    db.prepare(`DELETE FROM chat_mentions WHERE message_id IN (SELECT id FROM chat_messages WHERE author_id = ?1 AND removed_at IS NULL)`).bind(characterId),
+    db.prepare(`UPDATE chat_messages SET removed_at = ?2, removed_by = 'author', changed = ${SEQ} WHERE author_id = ?1 AND removed_at IS NULL`).bind(characterId, nowIso()),
+  ]);
+  await dropOwnImages(db, bucket, characterId);
+  return done[5].meta.changes;
 }
 
 /** Everything somebody banned has said, gone from view, or back again. */
@@ -196,7 +233,7 @@ export const hasReacted = async (db: D1Database, id: number, characterId: number
   await db.prepare(`SELECT 1 FROM chat_reactions WHERE message_id = ?1 AND character_id = ?2 AND emoji = ?3`).bind(id, characterId, emoji).first() !== null;
 
 const KEEP_REMOVED_MS = 30 * 86_400_000;
-const PAGE = 90, PAGES_A_DAY = 200;
+const PAGE = 500, PAGES_A_DAY = 100;
 
 /**
  * Forgets for good: what is older than the server keeps, what was taken down 30 days ago, and what was
@@ -205,30 +242,49 @@ const PAGE = 90, PAGES_A_DAY = 200;
  */
 export async function purgeChat(db: D1Database, bucket: R2Bucket, keepDays: number | null): Promise<number> {
   const old = keepDays === null ? "" : isoIn(-keepDays * 86_400_000), removed = isoIn(-KEEP_REMOVED_MS);
-  let purged = 0;
-  for (let page = 0; page < PAGES_A_DAY; page++) {
+  // ⚠️ By id, which goes up with the time: asking for the time alone would read every message there is.
+  const first = await db.prepare(`SELECT id FROM chat_messages WHERE created_at >= ?1 ORDER BY id LIMIT 1`).bind(old).first<{ id: number }>();
+  const due: [where: string, ...values: (string | number)[]][] = [
+    ...(keepDays === null ? [] : [[`m.id < ?1 AND m.created_at < ?2 AND COALESCE(m.last_reply_at, (SELECT t.last_reply_at FROM chat_messages t WHERE t.id = m.thread_id), m.created_at) < ?2`,
+      first?.id ?? Number.MAX_SAFE_INTEGER, old] as [string, ...(string | number)[]]]),
+    [`m.removed_at < ?1 AND m.removed_by <> 'ban' AND m.reply_count = 0`, removed],
+    [`m.channel_id IN (SELECT id FROM chat_channels WHERE removed_at < ?1)`, removed],
+  ];
+
+  let purged = 0, pages = PAGES_A_DAY;
+  for (const [where, ...values] of due) {
+    while (pages-- > 0) {
+      const rows = await db.prepare(`SELECT m.id FROM chat_messages m WHERE ${where} AND NOT ${REPORTED} LIMIT ${PAGE}`).bind(...values).all<{ id: number }>();
+      if (rows.results.length === 0) break;
+      const ids = JSON.stringify(rows.results.map((r) => r.id));
+      await dropImagesIn(db, bucket, ids);
+      await db.batch([
+        ...["chat_versions", "chat_reactions", "chat_mentions"].map((t) => db.prepare(`DELETE FROM ${t} WHERE message_id IN (SELECT value FROM json_each(?1))`).bind(ids)),
+        db.prepare(`DELETE FROM chat_follows WHERE thread_id IN (SELECT value FROM json_each(?1))`).bind(ids),
+        db.prepare(`DELETE FROM chat_messages WHERE id IN (SELECT value FROM json_each(?1))`).bind(ids),
+      ]);
+      purged += rows.results.length;
+      if (rows.results.length < PAGE) break;
+    }
+  }
+
+  // One that began a thread stays for the answers under it, with nothing of what it said.
+  while (pages-- > 0) {
     const rows = await db.prepare(
-      `SELECT id FROM chat_messages m WHERE
-         (created_at < ?1 AND COALESCE(last_reply_at, (SELECT t.last_reply_at FROM chat_messages t WHERE t.id = m.thread_id), created_at) < ?1
-           OR removed_at < ?2 AND removed_by <> 'ban' AND reply_count = 0
-           OR channel_id IN (SELECT id FROM chat_channels WHERE removed_at < ?2))
-         AND NOT EXISTS (SELECT 1 FROM chat_reports r WHERE r.message_id = m.id AND r.state = 'open') LIMIT ?3`,
-    ).bind(old, removed, PAGE).all<{ id: number }>();
+      `SELECT m.id FROM chat_messages m WHERE m.removed_at < ?1 AND m.removed_by <> 'ban' AND NOT ${REPORTED}
+         AND (m.body <> '' OR EXISTS (SELECT 1 FROM chat_images i WHERE i.message_id = m.id)) LIMIT ${PAGE}`,
+    ).bind(removed).all<{ id: number }>();
     if (rows.results.length === 0) break;
     const ids = JSON.stringify(rows.results.map((r) => r.id));
-    // The pictures first: if this stops half way, the rows are still there to try again from.
-    const images = await db.prepare(`SELECT id FROM chat_images WHERE message_id IN (SELECT value FROM json_each(?1))`).bind(ids).all<{ id: string }>();
-    await dropImages(db, bucket, images.results.map((i) => i.id));
+    await dropImagesIn(db, bucket, ids);
     await db.batch([
-      ...["chat_versions", "chat_reactions", "chat_mentions"].map((t) => db.prepare(`DELETE FROM ${t} WHERE message_id IN (SELECT value FROM json_each(?1))`).bind(ids)),
-      db.prepare(`DELETE FROM chat_follows WHERE thread_id IN (SELECT value FROM json_each(?1))`).bind(ids),
-      db.prepare(`DELETE FROM chat_messages WHERE id IN (SELECT value FROM json_each(?1))`).bind(ids),
+      db.prepare(`DELETE FROM chat_versions WHERE message_id IN (SELECT value FROM json_each(?1))`).bind(ids),
+      db.prepare(`UPDATE chat_messages SET body = '', mentions = '[]' WHERE id IN (SELECT value FROM json_each(?1))`).bind(ids),
     ]);
-    purged += rows.results.length;
   }
 
   // Pictures sent for a message that never was.
-  for (let page = 0; page < PAGES_A_DAY; page++) {
+  while (pages-- > 0) {
     const loose = await db.prepare(`SELECT id FROM chat_images WHERE message_id IS NULL AND created_at < ?1 LIMIT ?2`).bind(isoIn(-86_400_000), PAGE).all<{ id: string }>();
     if (loose.results.length === 0) break;
     await dropImages(db, bucket, loose.results.map((i) => i.id));
@@ -242,6 +298,12 @@ export async function purgeChat(db: D1Database, bucket: R2Bucket, keepDays: numb
     db.prepare(`DELETE FROM chat_channels WHERE removed_at < ?1 AND NOT EXISTS (SELECT 1 FROM chat_messages m WHERE m.channel_id = chat_channels.id)`).bind(removed),
   ]);
   return purged;
+}
+
+/** ⚠️ Before the rows they are in: if this stops half way, those are still there to try again from. */
+async function dropImagesIn(db: D1Database, bucket: R2Bucket, messageIds: string): Promise<void> {
+  const images = await db.prepare(`SELECT id FROM chat_images WHERE message_id IN (SELECT value FROM json_each(?1))`).bind(messageIds).all<{ id: string }>();
+  await dropImages(db, bucket, images.results.map((i) => i.id));
 }
 
 async function dropImages(db: D1Database, bucket: R2Bucket, ids: string[]): Promise<void> {

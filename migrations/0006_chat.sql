@@ -9,9 +9,14 @@ CREATE TABLE chat_state (
   enabled     INTEGER NOT NULL DEFAULT 1,
   directs     INTEGER NOT NULL DEFAULT 1,
   show_online INTEGER,
-  keep_days   INTEGER DEFAULT 365
+  keep_days   INTEGER DEFAULT 365,
+  rights      INTEGER NOT NULL DEFAULT 0   -- Goes up when what anybody may read changes.
 );
 INSERT INTO chat_state (one) VALUES (1);
+
+-- ⚠️ A character that is sold goes to somebody else, who must not read what was written to the one before:
+-- they are given no direct message up to this one.
+ALTER TABLE characters ADD COLUMN chat_from INTEGER NOT NULL DEFAULT 0;
 
 -- kind: channel, direct. A direct one is between two characters, low_id and high_id, and has no rules.
 -- read_rule, post_rule: everyone, groups, admins. The lists are JSON, of group ids. mod_groups may
@@ -63,6 +68,7 @@ CREATE INDEX chat_messages_channel ON chat_messages (channel_id, id);
 CREATE INDEX chat_messages_thread ON chat_messages (thread_id, id) WHERE thread_id IS NOT NULL;
 CREATE INDEX chat_messages_author ON chat_messages (author_id, created_at);
 CREATE INDEX chat_messages_changed ON chat_messages (changed, id);
+CREATE INDEX chat_messages_removed ON chat_messages (removed_at) WHERE removed_at IS NOT NULL;
 
 -- The words an edit replaced, for a report made after it.
 CREATE TABLE chat_versions (

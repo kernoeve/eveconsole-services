@@ -467,6 +467,7 @@ paths:
         "401": { $ref: "#/components/responses/Refused" }
         "403": { $ref: "#/components/responses/Refused" }
         "404": { $ref: "#/components/responses/Refused" }
+        "429": { $ref: "#/components/responses/Refused" }
         "502": { $ref: "#/components/responses/Refused" }
   /v1/chat/channels/{id}/typing:
     parameters:
@@ -528,6 +529,7 @@ paths:
         "401": { $ref: "#/components/responses/Refused" }
         "403": { $ref: "#/components/responses/Refused" }
         "404": { $ref: "#/components/responses/Refused" }
+        "429": { $ref: "#/components/responses/Refused" }
         "502": { $ref: "#/components/responses/Refused" }
   /v1/chat/messages/{id}/report:
     parameters:
@@ -592,6 +594,7 @@ paths:
         "401": { $ref: "#/components/responses/Refused" }
         "403": { $ref: "#/components/responses/Refused" }
         "404": { $ref: "#/components/responses/Refused" }
+        "429": { $ref: "#/components/responses/Refused" }
         "502": { $ref: "#/components/responses/Refused" }
   /v1/chat/images:
     post:
@@ -1259,7 +1262,7 @@ components:
         createdAt: { type: string }
         editedAt: { type: [string, "null"] }
         removedBy: { type: [string, "null"], enum: [author, moderator, admin, ban, null] }
-        changed: { type: integer }
+        changed: { type: integer, description: "The seq of its last change. Of two copies, the one with the higher is how it is now" }
       additionalProperties: false
     NewChatMessage:
       type: object

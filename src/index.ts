@@ -11,7 +11,7 @@ import { AffiliationUnknown, openToAll, standing, standingOf } from "./access";
 import { checkToken, requireKey, signIn } from "./auth";
 import { chat } from "./chat";
 import { settings as chatSettings } from "./chat-channels";
-import { ChatHub, endKey } from "./chat-hub";
+import { ChatHub, endKeys, tellChanged } from "./chat-hub";
 import { purgeChat } from "./chat-messages";
 import { community } from "./community";
 import { sha256Hex } from "./crypto";
@@ -96,6 +96,7 @@ app.post("/v1/auth/eve", async (c) => {
 
   const result = await signIn(c.env.DB, who);
   if (result === "banned") return fail(c, 403, "banned", "This character may not use this service.");
+  await endKeys(c.env, result.ended);
 
   return c.json({
     key: result.key,
@@ -110,7 +111,7 @@ app.post("/v1/auth/sign-out", async (c) => {
   const key = (c.req.header("Authorization") ?? "").replace(/^Bearer /, "").trim();
   const hash = await sha256Hex(key);
   const ended = await c.env.DB.prepare(`DELETE FROM api_keys WHERE key_hash = ?1`).bind(hash).run();
-  await endKey(c.env, hash);
+  await endKeys(c.env, [hash]);
   return ended.meta.changes > 0 ? c.json({ signedOut: true }) : fail(c, 401, "not_signed_in", "This key is not valid.");
 });
 
@@ -213,7 +214,7 @@ export default {
       await purgeExpired(env.DB, env.IMAGES);
       await purgeRemoved(env.DB);
       await purgeIcons(env.DB);
-      await endBans(env.DB);
+      if (await endBans(env.DB) > 0) await tellChanged(env);
       await purgeChat(env.DB, env.IMAGES, (await chatSettings(env)).keepDays);
     })());
   },

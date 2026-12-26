@@ -1,7 +1,8 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createExecutionContext, createScheduledController, env, waitOnExecutionContext } from "cloudflare:test";
 import worker, { app } from "../src/index";
-import { ADMIN, affiliations, API, bearer, call, CALLED, DESCRIBED, signedIn } from "./helpers";
+import { ADMIN, affiliations, API, bearer, call, CALLED, claimsFor, DESCRIBED, jwt, signedIn } from "./helpers";
+import { inPace } from "../src/pace";
 
 const MEMBERS_ONLY = { SIGN_IN: undefined };
 type Who = string | typeof ADMIN;
@@ -448,6 +449,169 @@ describe("the settings", () => {
     await env.DB.prepare(`UPDATE chat_channels SET removed_at = ?1`).bind(back(31)).run();
     expect(await daily()).toEqual([]);
     expect(await env.DB.prepare(`SELECT 1 FROM chat_channels`).first()).toBeNull();
+  });
+});
+
+describe("somebody who means harm", () => {
+  const ban = (id: number) => call(`${API}/v1/admin/characters/${id}/ban`, { method: "POST", headers: ADMIN, body: JSON.stringify({ reason: "x", until: null }) });
+  const bought = async (id: number) => (await (await call(`${API}/v1/auth/eve`, { method: "POST", body: JSON.stringify({ accessToken: await jwt(claimsFor(id, { owner: `another-${id}` })) }) })).json<{ key: string }>()).key;
+  const count = async (table: string) => (await env.DB.prepare(`SELECT COUNT(*) AS n FROM ${table}`).first<{ n: number }>())!.n;
+  const events = (it: { heard: any[] }) => it.heard.filter((e) => e.type === "messages").length;
+
+  it("who sold a character hears no more of it, and who bought it is given nothing from before", async () => {
+    const seller = await signedIn(41201), friend = await signedIn(41202), d = await direct(friend, 41201), ch = await channel();
+    const picture = await good(upload(friend)), secret = await said(friend, d, "secret", { images: [picture.id] });
+    await said(friend, d, "more", { threadId: secret.id });
+    await said(friend, ch, "open to all");
+    const theirs = await live(seller);
+    const buyer = await bought(41201);
+    await until(() => theirs.closed === 4003);
+    const here = await live(buyer);
+
+    expect(await state(buyer)).toMatchObject({ directs: [], threads: 0 });
+    expect((await read(buyer, d)).messages).toEqual([]);
+    expect(await refusal(chat(buyer, "GET", `channels/${d.id}/messages?thread=${secret.id}`))).toEqual([404, "not_found"]);
+    expect((await good(chat(buyer, "GET", "changes?since=0"))).messages.map((m: any) => m.body)).toEqual(["open to all"]);
+    expect((await call(`${API}/v1/chat/images/${picture.id}`, { headers: bearer(buyer) })).status).toBe(404);
+    expect(await refusal(chat(buyer, "PUT", `messages/${secret.id}/reactions`, { emoji: "👍", on: true }))).toEqual([404, "not_found"]);
+    expect(await refusal(say(buyer, d, "x", { threadId: secret.id }))).toEqual([404, "not_found"]);
+    await good(chat(friend, "PUT", `messages/${secret.id}`, { body: "secret, still" }));
+
+    const fresh = await said(friend, d, "new owner?");
+    await until(() => events(here) > 0);
+    expect(here.heard.filter((e) => e.type === "messages").flatMap((e) => e.messages.map((m: any) => m.body))).toEqual(["new owner?"]);
+    expect((await read(buyer, d)).messages.map((m: any) => m.id)).toEqual([fresh.id]);
+    expect((await state(buyer)).directs).toMatchObject([{ lastBody: "new owner?", unread: 1 }]);
+    await good(chat(buyer, "POST", `messages/${fresh.id}/report`, { reason: "abuse" }));
+    expect((await good(chat(ADMIN, "GET", "reports"))).reports[0].seen.before).toEqual([]);
+    expect((await read(friend, d)).messages).toHaveLength(2);
+    // The same owner again changes nothing.
+    expect((await read(await bought(41201), d)).messages).toHaveLength(1);
+  });
+
+  it("names only who is here, and so many a day", async () => {
+    const ann = await signedIn(41205), ch = await channel();
+    await signedIn(41206);
+    const m = await said(ann, ch, `${Array.from({ length: 18 }, (_, n) => `<@${900000 + n}>`).join("")} hello`);
+    expect([m.mentions, await count("chat_mentions")]).toEqual([[], 0]);
+    expect((await said(ann, ch, "<@41206> hello")).mentions).toHaveLength(1);
+    const d = await direct(ann, 41206);
+    expect((await said(ann, d, "<@41205><@41206>")).mentions).toHaveLength(2);
+    await env.DB.prepare(`UPDATE post_days SET count = 500 WHERE what = 'chat-named'`).run();
+    expect(await refusal(say(ann, ch, "<@41206> again"))).toEqual([429, "daily_limit"]);
+    expect(await refusal(chat(ann, "PUT", `messages/${m.id}`, { body: "<@41206> again" }))).toEqual([429, "daily_limit"]);
+  });
+
+  it("makes no noise by doing nothing, or where they may not write", async () => {
+    const ann = await signedIn(41210), bob = await signedIn(41211), ch = await channel(), quiet = await channel({ name: "quiet", post: "admins" });
+    const m = await said(ann, ch, "same"), b = await live(bob);
+    await good(chat(ann, "PUT", `messages/${m.id}/reactions`, { emoji: "👍", on: false }));
+    await good(chat(ann, "PUT", `messages/${m.id}`, { body: "same" }));
+    await good(chat(ann, "POST", `channels/${quiet.id}/typing`, {}));
+    await good(chat(ann, "PUT", `messages/${m.id}/reactions`, { emoji: "👍", on: true }));
+    await until(() => events(b) === 1);
+    expect(b.heard.filter((e) => e.type === "typing" || e.type === "messages")).toHaveLength(1);
+  });
+
+  it("does the small things only so often", async () => {
+    const at = Date.now();
+    expect(Array.from({ length: 4 }, () => inPace(1, "test", 3, at))).toEqual([true, true, true, false]);
+    expect([inPace(2, "test", 3, at), inPace(1, "test", 3, at + 60_000)]).toEqual([true, true]);
+    const ann = await signedIn(41212), bob = await signedIn(41213), ch = await channel(), m = await said(bob, ch, "x"), put = (path: string, body: object) => refusal(chat(ann, "PUT", path, body));
+    await env.DB.batch(["chat-read", "chat-block", "chat-reaction"].map((what) => env.DB.prepare(`INSERT INTO post_days (character_id, day, what, count) VALUES (41212, ?1, ?2, 3000)`).bind(new Date().toISOString().slice(0, 10), what)));
+    expect(await put(`channels/${ch.id}/read`, { messageId: m.id })).toEqual([429, "daily_limit"]);
+    expect(await put(`messages/${m.id}/read`, { messageId: m.id })).toEqual([429, "daily_limit"]);
+    expect(await put(`messages/${m.id}/reactions`, { emoji: "👍", on: true })).toEqual([429, "daily_limit"]);
+    expect(await put("blocks/41213", { on: true })).toEqual([429, "daily_limit"]);
+  });
+
+  it("cannot finish after a ban what they began before it", async () => {
+    const key = await signedIn(41220), ch = await channel(), m = await said(key, ch, "before");
+    const slowly = async (method: string, path: string, body: object, meanwhile: () => Promise<unknown>) => {
+      const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>(), w = writable.getWriter();
+      const answer = app.request(`${API}/v1/chat/${path}`, { method, headers: bearer(key), body: readable, duplex: "half" } as RequestInit, env);
+      const text = new TextEncoder().encode(JSON.stringify(body));
+      await w.write(text.slice(0, 5));
+      await meanwhile();
+      await w.write(text.slice(5));
+      await w.close();
+      return answer;
+    };
+    expect((await slowly("POST", `channels/${ch.id}/messages`, { clientId: "held-open", body: "x" }, () => ask(ADMIN, "PUT", `chat/channels/${ch.id}`, { post: "admins" }))).status).toBe(403);
+    await ask(ADMIN, "PUT", `chat/channels/${ch.id}`, { post: "everyone" });
+    expect((await slowly("POST", `channels/${ch.id}/messages`, { clientId: "held-open", body: "after" }, () => ban(41220))).status).toBe(401);
+    expect((await env.DB.prepare(`SELECT body FROM chat_messages`).all()).results).toEqual([{ body: "before" }]);
+    expect(m.id).toBeGreaterThan(0);
+  });
+
+  it("does not go on changing what they said where they may no longer write", async () => {
+    const ann = await signedIn(41225), ch = await channel(), m = await said(ann, ch, "one");
+    await good(chat(ADMIN, "PUT", `channels/${ch.id}`, { post: "admins", openThreads: true }));
+    expect(await refusal(chat(ann, "PUT", `messages/${m.id}`, { body: "two" }))).toEqual([403, "read_only"]);
+    const reply = await said(ann, ch, "in the thread", { threadId: m.id });
+    expect((await good(chat(ann, "PUT", `messages/${reply.id}`, { body: "in it" }))).body).toBe("in it");
+  });
+
+  it("does not lift what stops them, as a moderator", async () => {
+    const group = await good(ask(ADMIN, "POST", "groups", { name: "Mods", members: [{ kind: "character", id: 41230 }] }));
+    const ch = await channel({ modGroups: [group.id] }), mod = await signedIn(41230), set = (who: Who, minutes: number) => chat(who, "PUT", "mutes", { characterId: 41230, channelId: ch.id, minutes });
+    const admin = await signedIn(41231);
+    await ask(ADMIN, "PUT", "groups/admins", { members: [{ kind: "character", id: 41231 }] });
+    await good(set(admin, 60));
+    expect(await refusal(set(mod, 0))).toEqual([403, "not_moderator"]);
+    expect(await refusal(say(mod, ch, "x"))).toEqual([403, "muted"]);
+    await good(set(admin, 0));
+    await said(mod, ch, "x");
+  });
+});
+
+describe("what goes", () => {
+  const tells = (it: { heard: any[] }) => it.heard.filter((e) => e.type === "changed").length;
+
+  it("a ban, and the end of one, is told to everybody connected", async () => {
+    const ann = await signedIn(41240), bob = await signedIn(41241), ch = await channel(), m = await said(bob, ch, "hello"), a = await live(ann), { seq } = await state(ann);
+    const as = (what: string) => call(`${API}/v1/admin/characters/41241/${what}`, { method: "POST", headers: ADMIN, body: JSON.stringify({ reason: "x", until: null }) });
+    await as("ban");
+    await until(() => tells(a) === 1);
+    expect((await good(chat(ann, "GET", `changes?since=${seq}`))).messages).toMatchObject([{ id: m.id, removedBy: "ban" }]);
+    await as("unban");
+    await until(() => tells(a) === 2);
+  });
+
+  it("everything of mine is chat too: what was said, its pictures and what was put to others", async () => {
+    const ann = await signedIn(41245), bob = await signedIn(41246), ch = await channel(), b = await live(bob);
+    const picture = await good(upload(ann)), held = await good(upload(ann));
+    const root = await said(bob, ch, "root"), mine = await said(ann, ch, "mine", { images: [picture.id] }), reported = await said(ann, ch, "bad", { images: [held.id] });
+    await said(ann, ch, "a reply", { threadId: root.id });
+    await said(bob, ch, "another", { threadId: root.id });
+    await good(chat(ann, "PUT", `messages/${root.id}/reactions`, { emoji: "👍", on: true }));
+    await good(chat(bob, "POST", `messages/${reported.id}/report`, { reason: "abuse" }));
+    expect(await good(ask(ann, "DELETE", "content/mine"))).toEqual({ removed: 3 });
+    await until(() => tells(b) === 1);
+    expect((await read(bob, ch)).messages).toMatchObject([{ id: root.id, replies: 1, reactions: [] }]);
+    expect(await env.IMAGES.head(`c/${picture.id}`)).toBeNull();
+    expect(await env.IMAGES.head(`c/${held.id}`)).not.toBeNull();
+    expect(await good(ask(ann, "DELETE", "content/mine"))).toEqual({ removed: 0 });
+    expect(mine.id).toBeGreaterThan(0);
+  });
+
+  it("deleting a message gives its pictures' room back", async () => {
+    const ann = await signedIn(41250), ch = await channel(), picture = await good(upload(ann)), m = await said(ann, ch, "", { images: [picture.id] });
+    await good(chat(ann, "DELETE", `messages/${m.id}`));
+    expect(await env.DB.prepare(`SELECT 1 FROM chat_images`).first()).toBeNull();
+    expect(await env.IMAGES.head(`c/${picture.id}`)).toBeNull();
+  });
+
+  it("what began a thread keeps nothing of what it said after 30 days, and the answers stay", async () => {
+    const ann = await signedIn(41255), bob = await signedIn(41256), ch = await channel(), root = await said(ann, ch, "regret"), reply = await said(bob, ch, "answer", { threadId: root.id });
+    await good(chat(ann, "PUT", `messages/${root.id}`, { body: "regret it" }));
+    await good(chat(ann, "DELETE", `messages/${root.id}`));
+    await env.DB.prepare(`UPDATE chat_messages SET removed_at = '2020-01-01T00:00:00.000Z' WHERE id = ?1`).bind(root.id).run();
+    const ctx = createExecutionContext();
+    await worker.scheduled(createScheduledController(), env, ctx);
+    await waitOnExecutionContext(ctx);
+    expect((await env.DB.prepare(`SELECT id, body FROM chat_messages ORDER BY id`).all()).results).toEqual([{ id: root.id, body: "" }, { id: reply.id, body: "answer" }]);
+    expect(await env.DB.prepare(`SELECT 1 FROM chat_versions`).first()).toBeNull();
   });
 });
 

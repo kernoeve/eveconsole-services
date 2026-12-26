@@ -146,11 +146,11 @@ Channels, direct messages between two characters, and threads under a message. A
 
 - **Admins make the channels.** Each says who may read it and who may post: `everyone`, `groups` it names, or `admins`. A channel somebody may not read is not there for them, in any call. `modGroups` may delete others' messages and mute people in it. With `openThreads`, whoever may read may answer in threads, for announcements.
 - **A thread is one level deep.** A reply can also be shown in the channel with `alsoInChannel`.
-- **Messages are deleted by age:** after a year unless `PUT /v1/chat/settings` says another number of days, or `null` to keep them. A thread goes whole, once its last reply is old enough. What is deleted by hand is hidden at once and gone for good after 30 days.
-- **Direct messages** cannot be read by an admin through any call. ⚠️ They are not encrypted end to end: whoever holds the database could read them. When somebody reports one, the admins are given that message, its earlier versions and the five before it, and nothing else. Anybody can block a character.
+- **Messages are deleted by age:** after a year unless `PUT /v1/chat/settings` says another number of days, or `null` to keep them. A thread goes whole, once its last reply is old enough. What is deleted by hand is hidden at once and gone for good after 30 days, and its pictures at once when its author deletes it. ⚠️ Neither goes while a report on it is open.
+- **Direct messages** cannot be read by an admin through any call. ⚠️ They are not encrypted end to end: whoever holds the database could read them. When somebody reports one, the admins are given that message, its earlier versions and the five before it, and nothing else. Anybody can block a character. A character that is sold takes none of its direct messages along: its new owner is given only what is written from then on.
 - **Pictures** are PNG or JPEG and, unlike the [image service's](#images), have no public address: `GET /v1/chat/images/{id}` gives one only to somebody who may read the message it is in.
 - **Who is connected** is told on a server for members. ⚠️ On one open to everyone it is not, unless an admin turns it on: in EVE, who is playing is intelligence.
-- **Limits** for each character: 30 messages a minute, 2,000 a day, 100 pictures a day and 100 MB of them held at once. A channel's `slowSeconds` sets a slower pace for whoever does not moderate it.
+- **Limits** for each character: 30 messages a minute, 2,000 a day, 100 pictures a day and 100 MB of them held at once; and in a day 500 edits, 500 reactions and 500 people named, 20 at most in one message. A channel's `slowSeconds` sets a slower pace for whoever does not moderate it.
 - **Text** is a little Markdown, drawn by the app: bold, italic, strikethrough, code, quotes, lists and links. Somebody named is `<@id>`, and `<!everyone>` calls the whole channel when a moderator writes it.
 
 ### Following it live
@@ -159,7 +159,8 @@ Channels, direct messages between two characters, and threads under a message. A
 
 | `type` | What it is |
 |---|---|
-| `messages` | `messages` that are new or have changed: put each in the place of the one with its `id` |
+| `messages` | `messages` that are new or have changed: put each in the place of the one with its `id`, unless that one's `changed` is higher |
+| `changed` | Many messages have changed at once: read `/changes` |
 | `read` | The caller has read `channelId`, or its thread `threadId`, up to `readId` in another of their apps |
 | `typing` | `character` is writing in `channelId`, or in its thread `threadId` |
 | `presence` | `characterId` has connected or gone, by `online`, where that is told |
@@ -167,7 +168,7 @@ Channels, direct messages between two characters, and threads under a message. A
 Everything an app does is a call. Over the connection it says only `ping`, and hears `pong`.
 
 - **Connect again at once when it closes with 4001,** and read `GET /v1/chat` again: what the character may read has changed, or an hour has passed and it has to be asked again. 4003 means the key has ended.
-- **After any other gap,** `GET /v1/chat/changes?since=` with the last `seq` gives everything that happened to messages in between. `tooMany` says to read again what is on screen instead.
+- **After any other gap,** `GET /v1/chat/changes?since=` with the last `seq` gives everything that happened to messages in between. ⚠️ Take `seq` from the last answer to that call or to `GET /v1/chat`, never from what came over the connection: that can come out of order, or not at all. `tooMany` says to read again what is on screen instead.
 - **`clientId`** is the app's own for each message. Sending the same one again answers with the message that was kept, so a lost answer never posts twice.
 
 The live part keeps nothing. On Cloudflare it is one Durable Object, asleep between messages; in a container it is part of the server.
