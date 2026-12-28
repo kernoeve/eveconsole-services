@@ -8,6 +8,12 @@ export interface Bindings {
   IMAGES: R2Bucket;
   /** The live end of chat. Without it the server has no chat. */
   HUB?: DurableObjectNamespace;
+  /** Where phones meet their EVE Console. Without it the server connects none. */
+  RELAY?: DurableObjectNamespace;
+  /** "off" when this server is not to connect phones. */
+  PHONE_RELAY?: string;
+  /** What may go between phones and one character's EVE Consoles in a UTC day. */
+  MAX_RELAY_BYTES_PER_DAY?: string;
   SERVICE_VERSION: string;
   API_HOST: string;
   IMAGE_HOST: string;

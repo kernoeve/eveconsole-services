@@ -6,12 +6,13 @@ import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { WebSocket } from "ws";
 import { MIGRATIONS } from "./cloudflare.mjs";
 import { BadSettings, settingsFrom, start } from "../node/server.mjs";
 import { Database } from "../node/sqlite.mjs";
 import { Files } from "../node/files.mjs";
-import worker, { ChatHub } from "../src/index";
+import worker, { ChatHub, RelayRoom } from "../src/index";
 import { claimsFor, jwt } from "../test/helpers";
 
 const CLIENT = "0123456789abcdef0123456789abcdef";
@@ -72,7 +73,7 @@ describe("running", () => {
   const folder = mkdtempSync(join(tmpdir(), "ecs-server-"));
   const said = [];
   let running;
-  const up = async () => (running = await start({ worker, ChatHub, manifest, settings: settingsFrom(given, manifest), folder, port: 0, say: (s) => said.push(s) }));
+  const up = async () => (running = await start({ worker, ChatHub, RelayRoom, manifest, settings: settingsFrom(given, manifest), folder, port: 0, say: (s) => said.push(s) }));
   afterAll(() => running?.stop());
 
   // Over a real connection. The tests' fetch is EVE's stand-in, so this goes around it.
@@ -90,7 +91,7 @@ describe("running", () => {
   it("answers, takes a sign-in and a picture, and has them again after a restart", async () => {
     await up();
     expect(said).toEqual([`Tables brought up to date: ${MIGRATIONS.map((m) => m.name).join(", ")}`]);
-    expect((await ask("/v1/server")).json()).toEqual({ name: "Harness Guides", version: "9.9.9", protocol: 1, eveClientId: CLIENT, open: false });
+    expect((await ask("/v1/server")).json()).toEqual({ name: "Harness Guides", version: "9.9.9", protocol: 1, eveClientId: CLIENT, open: false, relay: true });
 
     const signIn = async (id) => ask("/v1/auth/eve", { method: "POST", body: JSON.stringify({ accessToken: await jwt(claimsFor(id, { aud: [CLIENT, "EVE Online"] })) }) });
     expect((await signIn(7002)).json().error).toBe("not_member");
@@ -148,6 +149,38 @@ describe("running", () => {
     await running.stop();
     await vi.waitFor(() => expect(heard.at(-1)).toBe(1006));
     await up();
+  });
+
+  it("passes bytes between a phone and its EVE Console, over real connections", async () => {
+    const { key } = (await ask("/v1/auth/eve", { method: "POST", body: JSON.stringify({ accessToken: await jwt(claimsFor(7001, { aud: [CLIENT, "EVE Online"] })) }) })).json();
+    const pair = generateKeyPairSync("ec", { namedCurve: "P-256" }), spki = pair.publicKey.export({ type: "spki", format: "der" });
+    const room = createHash("sha256").update(spki).digest("base64url"), word = Buffer.alloc(32, 7), time = Math.floor(Date.now() / 1000);
+    const headers = {
+      Authorization: `Bearer ${key}`, "X-Relay-Key": spki.toString("base64url"), "X-Relay-Time": String(time),
+      "X-Relay-Signature": sign("sha256", Buffer.from(`eveconsole-relay\nguides.test\n${room}\n${time}`), { key: pair.privateKey, dsaEncoding: "ieee-p1363" }).toString("base64url"),
+      "X-Relay-Phones": createHash("sha256").update(word).digest().subarray(0, 16).toString("base64url"),
+    };
+    const open = (path, headers) => new Promise((done) => {
+      const heard = [], ws = new WebSocket(`ws://127.0.0.1:${running.port}${path}`, { headers });
+      ws.on("message", (m, binary) => heard.push(binary ? m : m.toString())).on("close", (code) => heard.push(code)).on("error", () => {});
+      ws.on("open", () => done({ ws, heard })).on("unexpected-response", (_, r) => done({ status: r.statusCode }));
+    });
+    const theirs = { Authorization: `Bearer ${word.toString("base64url")}` };
+    expect((await open(`/v1/relay/${room}`, theirs)).status).toBe(404);
+    const pc = await open("/v1/relay", headers);
+    expect(pc.status).toBeUndefined();
+    const phone = await open(`/v1/relay/${room}`, theirs);
+    await vi.waitFor(() => expect(pc.heard).toHaveLength(1));
+    const number = Buffer.alloc(4), sent = Buffer.from(Array.from({ length: 40_000 }, (_, i) => i % 256));
+    number.writeUInt32BE(JSON.parse(pc.heard[0]).open);
+    phone.ws.send(sent);
+    await vi.waitFor(() => expect(pc.heard).toHaveLength(2));
+    expect(pc.heard[1].equals(Buffer.concat([number, sent]))).toBe(true);
+    pc.ws.send(pc.heard[1]);
+    await vi.waitFor(() => expect(phone.heard).toHaveLength(1));
+    expect(phone.heard[0].equals(sent)).toBe(true);
+    pc.ws.close();
+    await vi.waitFor(() => expect(phone.heard.at(-1)).toBe(4004));
   });
 
   it("stops reading a sign-in far too long to be one", async () => {

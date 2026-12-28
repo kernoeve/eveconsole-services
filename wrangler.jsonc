@@ -16,7 +16,7 @@
     { "pattern": "img.eveconsole.com", "custom_domain": true }
   ],
   "vars": {
-    "SERVICE_VERSION": "0.5.2",
+    "SERVICE_VERSION": "0.6.0",
     "SERVER_NAME": "EVE Console",
     // ⚠️ Without this line only members may sign in.
     "SIGN_IN": "everyone",
@@ -44,6 +44,7 @@
     "MAX_CHAT_PER_DAY": "2000",        // edits and reactions have as many again each
     "MAX_CHAT_IMAGES_PER_DAY": "100",
     "MAX_CHAT_STORED_BYTES": "104857600",
+    "MAX_RELAY_BYTES_PER_DAY": "209715200",   // 200 MB between phones and their EVE Console
 
     // How often a running app says so. Each is a row written, of an allowance the whole account
     // shares: 600 is 144 a day for an app left on.
@@ -55,10 +56,11 @@
   "r2_buckets": [
     { "binding": "IMAGES", "bucket_name": "eveconsole-images" }
   ],
-  // The live end of chat: one object that every connection goes through. ⚠️ A tag that has been
-  // deployed is never changed; another change to the classes is another tag.
-  "durable_objects": { "bindings": [{ "name": "HUB", "class_name": "ChatHub" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ChatHub"] }],
+  // The live end of chat: one object that every connection goes through. And one for each EVE Console
+  // that its phones reach through here. ⚠️ A tag that has been deployed is never changed; another
+  // change to the classes is another tag.
+  "durable_objects": { "bindings": [{ "name": "HUB", "class_name": "ChatHub" }, { "name": "RELAY", "class_name": "RelayRoom" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ChatHub"] }, { "tag": "v2", "new_sqlite_classes": ["RelayRoom"] }],
   // Expired images are purged once a day, and old messages.
   "triggers": { "crons": ["17 3 * * *"] },
   "observability": { "enabled": true }

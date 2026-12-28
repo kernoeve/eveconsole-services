@@ -41,7 +41,7 @@ beforeEach(async () => {
 
 describe("who may sign in", () => {
   it("says what the server is to anyone, and not who is on its list", async () => {
-    expect(await (await call(`${API}/v1/server`)).json()).toEqual({ name: "EVE Console", version: env.SERVICE_VERSION, protocol: 1, eveClientId: "test-client", open: true });
+    expect(await (await call(`${API}/v1/server`)).json()).toEqual({ name: "EVE Console", version: env.SERVICE_VERSION, protocol: 1, eveClientId: "test-client", open: true, relay: true });
     expect((await (await call(`${API}/v1/server`, {}, { ...MEMBERS_ONLY, SERVER_NAME: undefined })).json<any>())).toMatchObject({ name: "api.test", open: false });
   });
 
