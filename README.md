@@ -1,10 +1,10 @@
 # EVE Console services
 
-The server behind the online services in [EVE Console](https://github.com/kernoeve/EveConsole): signing in with an EVE character, comments on items and places, shared articles, fits and layouts, articles in folders to browse, chat, and hosting images so a Slack incoming webhook can show them.
+The server behind the online services in [EVE Console](https://github.com/kernoeve/EveConsole): signing in with an EVE character, comments on items and places, shared articles, fits and layouts, articles in folders to browse, chat, connecting the phone app to EVE Console from anywhere, and hosting images so a Slack incoming webhook can show them.
 
 eveconsole.com runs one that is open to everyone. A corporation or an alliance can run its own, for its members only, and nothing on it goes through eveconsole.com. See [Running your own](#running-your-own).
 
-There is no website here: EVE Console is what shows it all. It is a Cloudflare Worker with D1 for the records, R2 for the images and a Durable Object for live chat, and also runs [in a container](#in-a-container) on any computer, with a SQLite file and a folder in their place.
+There is no website here: EVE Console is what shows it all. It is a Cloudflare Worker with D1 for the records, R2 for the images and Durable Objects for live chat and for phones, and also runs [in a container](#in-a-container) on any computer, with a SQLite file and a folder in their place.
 
 | eveconsole.com's address | What it does |
 |---|---|
@@ -173,6 +173,26 @@ Everything an app does is a call. Over the connection it says only `ping`, and h
 - **`clientId`** is the app's own for each message. Sending the same one again answers with the message that was kept, so a lost answer never posts twice.
 
 The live part keeps nothing. On Cloudflare it is one Durable Object, asleep between messages; in a container it is part of the server.
+
+## Phones
+
+EVE Console's phone app talks to the PC directly at home or over a VPN. When its owner turns it on, the two can also meet here: both connect out to this server, and what one sends comes out at the other.
+
+- **This server cannot read it.** What passes is the connection the two have at home, TLS between phone and PC, to a key the phone was shown on the PC's screen. The server holds no part of that key, so it can neither read what is said, nor change it, nor pass itself off as either.
+- **What it does see:** which EVE Console it is, by the hash of its public key; which character signed in for it; when; and how many bytes went by. The last two are kept as one figure for the last day it was used, for a month.
+- **An EVE Console signs in** as for anything else, and proves it holds its key by signing the server's address and the time.
+- **A phone does not sign in.** It brings a word its EVE Console gave it at home. The server is told only the hash of each phone's word, so nobody else gets as far as the PC; and the PC still asks the phone to prove who it is.
+- **Limits:** 200 MB a UTC day for each character (`MAX_RELAY_BYTES_PER_DAY`), five EVE Consoles, and twelve connections at once to each.
+- **`PHONE_RELAY` set to `off`** turns it off for a server. `GET /v1/server` says so in `relay`.
+
+| Close code | Said to | Why |
+|---|---|---|
+| 4002 | The EVE Console | Another process of the same one has connected |
+| 4003 | The EVE Console | Its key has ended, or its character may not use this server any more |
+| 4004 | A phone | Its EVE Console has gone, or does not know it any more |
+| 4005 | The EVE Console | The day's bytes are used up |
+
+[src/relay.ts](src/relay.ts) says what goes over the wire. On Cloudflare each EVE Console has a Durable Object of its own, asleep between messages; in a container it is part of the server.
 
 ## Presence
 

@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { getRequestListener } from "@hono/node-server";
 import { Database } from "./sqlite.mjs";
 import { Files } from "./files.mjs";
-import { hubOf, listen } from "./hub.mjs";
+import { listen, objectsOf } from "./hub.mjs";
 
 const DAY = 86_400_000;
 
@@ -49,12 +49,13 @@ export function settingsFrom(given, manifest) {
     SERVICE_VERSION: manifest.version,
     API_HOST: host, IMAGE_HOST: host, EVE_CLIENT_ID: client.toLowerCase(), SERVER_NAME: name, ADMIN_CHARACTERS: admins,
     SIGN_IN: (given.SIGN_IN ?? "").trim() || undefined,
+    PHONE_RELAY: (given.PHONE_RELAY ?? "").trim().toLowerCase() || undefined,
     ADMIN_TOKEN: (given.ADMIN_TOKEN ?? "").trim() || undefined,
   };
 }
 
 /** Starts it. Answers with its port and how to stop it. */
-export async function start({ worker, ChatHub, manifest, settings, folder, port = 8080, say = console.log }) {
+export async function start({ worker, ChatHub, RelayRoom, manifest, settings, folder, port = 8080, say = console.log }) {
   mkdirSync(folder, { recursive: true });
   const db = new Database(join(folder, "server.db"));
   let applied;
@@ -66,7 +67,8 @@ export async function start({ worker, ChatHub, manifest, settings, folder, port 
   }
   if (applied.length > 0) say(`Tables brought up to date: ${applied.join(", ")}`);
 
-  const env = { ...settings, DB: db, IMAGES: new Files(join(folder, "images")), HUB: hubOf(ChatHub) };
+  const env = { ...settings, DB: db, IMAGES: new Files(join(folder, "images")) };
+  Object.assign(env, { HUB: objectsOf(ChatHub, env), RELAY: objectsOf(RelayRoom, env) });
   const ctx = { waitUntil() {}, passThroughOnException() {} };
   const listener = getRequestListener((request) => worker.fetch(request, env, ctx), { hostname: settings.API_HOST });
   const server = createServer((request, response) => {

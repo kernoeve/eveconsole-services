@@ -25,6 +25,7 @@ import { inspectImage } from "./image-format";
 import { deleteImages, fetchImage, imageUrl, listImages, purgeExpired, storeImage, type StoredImage } from "./images";
 import { purgeIcons } from "./link-icons";
 import { presenceSeconds, seen } from "./presence";
+import { purgeRooms, relay, relayOn, RelayRoom } from "./relay";
 
 const app = new Hono<AppEnv>();
 
@@ -74,6 +75,7 @@ app.get("/v1/server", (c) => c.json({
   // An EVE token belongs to the application that asked for it, so each server has its own.
   eveClientId: c.env.EVE_CLIENT_ID,
   open: openToAll(c.env),
+  relay: relayOn(c.env),
 }));
 
 app.post("/v1/auth/eve", async (c) => {
@@ -186,6 +188,7 @@ app.route("/v1/admin", admin);
 app.route("/v1/groups", groups);
 app.route("/v1/folders", folders);
 app.route("/v1/chat", chat);
+app.route("/v1/relay", relay);
 
 // ── Presence: the app saying it is running ───────────────────────────────────
 
@@ -214,10 +217,11 @@ export default {
       await purgeExpired(env.DB, env.IMAGES);
       await purgeRemoved(env.DB);
       await purgeIcons(env.DB);
+      await purgeRooms(env.DB);
       if (await endBans(env.DB) > 0) await tellChanged(env);
       await purgeChat(env.DB, env.IMAGES, (await chatSettings(env)).keepDays);
     })());
   },
 };
 
-export { app, ChatHub };
+export { app, ChatHub, RelayRoom };

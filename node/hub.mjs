@@ -1,5 +1,6 @@
-// The live end of chat without Cloudflare: the few parts of a Durable Object that src/chat-hub.ts
-// uses, in the server's own process. The class is the same one.
+// The live end of chat, and phones reaching their EVE Console, without Cloudflare: the few parts of a
+// Durable Object that src/chat-hub.ts and src/relay.ts use, in the server's own process. The classes are
+// the same ones.
 
 import { WebSocketServer } from "ws";
 
@@ -36,8 +37,25 @@ globalThis.WebSocketPair ??= class {
 };
 globalThis.WebSocketRequestResponsePair ??= class { constructor(request, response) { Object.assign(this, { request, response }); } };
 
-/** What the server's code is given as HUB: one object, whatever name it is asked for by. */
-export function hubOf(ChatHub) {
+/** What the server's code is given as HUB or as RELAY: an object for each name it is asked for by. */
+export function objectsOf(Class, env) {
+  const known = new Map();
+  return {
+    idFromName: (name) => name,
+    get: (name) => ({
+      async fetch(url, init) {
+        const one = known.get(name) ?? objectOf(Class, env);
+        known.set(name, one);
+        one.asked++;
+        try { return await one.fetch(new Request(url, init)); }
+        // ⚠️ Nobody connected and nobody being let in: anyone may ask for any name, and each would stay.
+        finally { if (--one.asked === 0 && one.isEmpty()) known.delete(name); }
+      },
+    }),
+  };
+}
+
+function objectOf(Class, env) {
   const all = new Map();   // The hub's end → its tags.
   let auto = null, hub;
   const ctx = {
@@ -50,12 +68,12 @@ export function hubOf(ChatHub) {
       ws.addEventListener("close", ({ code, reason }) => { all.delete(ws); hub.webSocketClose(ws, code, reason); });
     },
   };
-  hub = new (class extends ChatHub {
+  hub = new (class extends Class {
     // Node makes no 101 of its own. The one who asked finds the connection on the answer.
     answer(client) { return Object.assign(new Response(null), { webSocket: client }); }
     close(ws, code, why) { super.close(ws, code, why); all.delete(ws); }
-  })(ctx);
-  return { idFromName: (name) => name, get: () => ({ fetch: (url, init) => hub.fetch(new Request(url, init)) }) };
+  })(ctx, env);
+  return { asked: 0, fetch: (request) => hub.fetch(request), isEmpty: () => all.size === 0 };
 }
 
 const BEAT = 30_000;
@@ -85,7 +103,7 @@ export function listen(server, answer, beat = BEAT) {
       ws.alive = true;
       end.addEventListener("message", ({ data }) => ws.send(data));
       end.addEventListener("close", ({ code, reason }) => ws.close(code, reason));
-      ws.on("message", (data, binary) => { if (!binary && end.open) end.send(data.toString()); });
+      ws.on("message", (data, binary) => { if (end.open) end.send(binary ? data.buffer.slice(data.byteOffset, data.byteOffset + data.length) : data.toString()); });
       ws.on("pong", () => (ws.alive = true));
       ws.on("close", (code) => end.close(code));
       ws.on("error", () => ws.terminate());
